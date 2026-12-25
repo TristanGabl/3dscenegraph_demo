@@ -29,14 +29,6 @@ def plot_labeled_pointcloud(self, name, ids, vertices, edges, edge_relationships
     create_ply_file_in_scannet_format(vertices, ids, name + "_with_scannet_ids.ply")
 
 
-    # Invert the x-axis and switch the y and z axes due to different format
-    if self.scan_type == '3dscannerapp':
-        vertices[:, [0, 1, 2]] = vertices[:, [0, 2, 1]]
-        vertices[:, 0] = -vertices[:, 0]
-        for obj in objects:
-            obj.x = -obj.x
-            obj.y, obj.z = obj.z, obj.y
-
     # object to color
     num_objects = len(objects)
     np.random.seed(42)  # For reproducibility

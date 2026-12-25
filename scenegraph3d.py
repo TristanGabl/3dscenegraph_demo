@@ -101,7 +101,11 @@ class SceneGraph3D:
         mesh = trimesh.load_mesh(os.path.join(self.input_scan_path, 'export_refined.obj'))
         self.mesh_vertices = np.array(mesh.vertices)
         self.mesh_faces = np.array(mesh.faces)
+        # the projection into the images needs the original coordinates of the scan
         self.mesh_vertices_homogeneous = np.hstack((self.mesh_vertices, np.ones((len(self.mesh_vertices), 1))))
+        if self.scan_type == "3dscannerapp":
+            # phone scans are y-up, everything after this is z-up, as in ScanNet and in the training data of the relation network
+            self.mesh_vertices = self.mesh_vertices[:, [0, 2, 1]] * [-1, 1, 1]
 
         classes_path = os.path.join(self.result_output_scan_path, 'semantic_segmentation.npy')
         observations_path = os.path.join(self.result_output_scan_path, 'mesh_vertices_frame_observations.npz')
@@ -194,16 +198,16 @@ class SceneGraph3D:
         self.objects = self.create_3dscenegraph_objects()
 
 
-        if os.path.exists(os.path.join(self.result_output_scan_path, 'post_double_check_objects.json')) and True:
+        if os.path.exists(os.path.join(self.result_output_scan_path, 'split_objects.json')) and True:
             self.logger.info("Loading post double check objects progress")
             # progress loading
-            with open(os.path.join(self.result_output_scan_path, 'post_double_check_objects.json'), 'r') as f:
+            with open(os.path.join(self.result_output_scan_path, 'split_objects.json'), 'r') as f:
                 self.objects = [Objects(**obj) for obj in json.load(f)]
         else:
             # best-perspective frame instance segmentation technique
             self.objects = self.duplicate_double_check_mask2former(self.objects, frames, observations)
             # progress saving
-            with open(os.path.join(self.result_output_scan_path, 'post_double_check_objects.json'), 'w') as f:
+            with open(os.path.join(self.result_output_scan_path, 'split_objects.json'), 'w') as f:
                 json.dump([obj.__dict__ for obj in self.objects], f, indent=4)
     
         # failed attempt to use kmeans clustering for instance segmentation
@@ -793,7 +797,7 @@ class SceneGraph3D:
 
         for obj in objects:
             if len(obj.index_set) != 0:
-                obj_vertices = self.mesh_vertices[obj.index_set]
+                obj_vertices = self.mesh_vertices_homogeneous[obj.index_set, :3] # original coordinates, to match export_refined.obj
 
                 obj_file_path = os.path.join(self.object_output_scan_path, f"{obj.name.replace(' ', '_')}_{len(obj.index_set)}_vertices.obj")
                 with open(obj_file_path, 'w') as obj_file:
