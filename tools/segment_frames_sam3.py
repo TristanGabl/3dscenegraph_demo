@@ -1,0 +1,80 @@
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["torch", "torchvision", "transformers>=5", "pillow", "numpy"]
+# ///
+"""SAM 3 with a free list of object names, same output format as segment_frames.py.
+
+    uv run tools/segment_frames_sam3.py <scan dir> <output dir> [--limit N]
+
+Needs access to https://huggingface.co/facebook/sam3 and a Hugging Face login (`hf auth login`).
+"""
+import argparse, json, time
+from pathlib import Path
+
+import numpy as np
+import torch
+from PIL import Image
+from transformers import Sam3Model, Sam3Processor
+
+p = argparse.ArgumentParser()
+p.add_argument("scan", type=Path)
+p.add_argument("output", type=Path)
+p.add_argument("--limit", type=int)
+p.add_argument("--threshold", type=float, default=0.5)
+p.add_argument("--duplicate-iou", type=float, default=0.7)
+a = p.parse_args()
+
+# text prompt -> name in the pipeline (COCO name if there is one)
+PROMPTS = {
+    "bed": "bed", "pillow": "pillow", "blanket": "blanket", "chair": "chair", "couch": "couch", "table": "table-merged",
+    "cabinet": "cabinet-merged", "shelf": "shelf", "door": "door-stuff", "window": "window-other", "curtain": "curtain",
+    "wall": "wall-other-merged", "floor": "floor-wood", "ceiling": "ceiling-merged", "rug": "rug-merged", "lamp": "light",
+    "picture": "picture", "mirror": "mirror-stuff", "tv": "tv", "laptop": "laptop", "keyboard": "keyboard", "bottle": "bottle",
+    "cup": "cup", "book": "book", "backpack": "backpack", "bag": "handbag", "box": "box", "potted plant": "potted plant",
+    "power strip": "power strip", "cable": "cable", "shoe": "shoe", "trash can": "trash can", "towel": "towel",
+    "clothes": "clothes", "sink": "sink", "toilet": "toilet",
+}
+coco = json.loads((Path(__file__).resolve().parents[1] / "label_mapping/coco_id_to_name.json").read_text())
+names = [coco[str(i)] for i in range(133)]
+names += [n for n in PROMPTS.values() if n not in names]
+
+device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
+processor = Sam3Processor.from_pretrained("facebook/sam3")
+model = Sam3Model.from_pretrained("facebook/sam3").to(device).eval()
+a.output.mkdir(parents=True, exist_ok=True)
+
+for path in sorted(a.scan.glob("frame_*.jpg"))[:a.limit]:
+    t = time.time()
+    image = Image.open(path).convert("RGB")
+    found = []  # score, name, mask
+    with torch.inference_mode():
+        inputs = processor(images=image, return_tensors="pt").to(device)
+        vision = model.get_vision_features(pixel_values=inputs.pixel_values)
+        for prompt, name in PROMPTS.items():
+            text = processor(text=prompt, return_tensors="pt").to(device)
+            result = processor.post_process_instance_segmentation(
+                model(vision_embeds=vision, **text), threshold=a.threshold, mask_threshold=0.5,
+                target_sizes=inputs["original_sizes"].tolist())[0]
+            found += [(float(s), name, m.cpu().numpy().astype(bool)) for s, m in zip(result["scores"], result["masks"])]
+
+    # the same thing found with two names: keep the better score
+    found.sort(key=lambda x: -x[0])
+    kept = []
+    for score, name, mask in found:
+        if mask.any() and all((mask & m).sum() / (mask | m).sum() < a.duplicate_iou for _, _, m in kept):
+            kept.append((score, name, mask))
+
+    # large masks first, so that a pillow lies on top of the bed
+    kept.sort(key=lambda x: -x[2].sum())
+    raw = np.zeros((image.height, image.width), np.uint8)
+    for i, (_, _, mask) in enumerate(kept, 1):
+        raw[mask] = i
+    segmentation, segments = np.zeros_like(raw), []
+    for i, (score, name, _) in enumerate(kept, 1):
+        if (raw == i).any():
+            segments.append({"id": len(segments) + 1, "category_id": names.index(name), "score": score})
+            segmentation[raw == i] = len(segments)
+    np.savez_compressed(a.output / f"{path.stem}.npz", segmentation=segmentation)
+    (a.output / f"{path.stem}.json").write_text(json.dumps(segments))
+    print(path.stem, f"{time.time() - t:.1f}s", [f"{names[s['category_id']]} {s['score']:.2f}" for s in segments], flush=True)
+(a.output / "labels.json").write_text(json.dumps(dict(enumerate(names))))

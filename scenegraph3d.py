@@ -134,7 +134,7 @@ class SceneGraph3D:
         self.id_to_class_color = {i: color for i, color in enumerate(self.metadata.stuff_colors)}
         self.id_to_class_color[-1] = [0, 0, 0] # black
 
-        with open("label_mapping/coco_id_to_name.json", "w") as json_file:
+        with open(os.path.join(self.result_output_scan_path, "id_to_name.json"), "w") as json_file:
             json.dump(self.id_to_class, json_file, indent=4)
 
         # create connected graph from the mesh vertices 
@@ -163,7 +163,8 @@ class SceneGraph3D:
         # both directions of every neighboring pair, predicted in one batch
         pairs = {pair for obj in self.objects for n in obj.neighbors for pair in ((obj.object_id, n), (n, obj.object_id))}
         pairs = sorted(pairs)
-        names = [coco_name_to_name_simplified[obj.name.split(" #")[0]] for obj in self.objects]
+        names = [obj.name.split(" #")[0] for obj in self.objects]
+        names = [coco_name_to_name_simplified.get(name, name) for name in names] # names outside of COCO stay as they are
         relations = generate_edge_relationships(self.objects, names, pairs, relation_net_model, name2idx, idx2label)
         for (i, j), relation in zip(pairs, relations):
             self.edge_relationships[i][j] = relation

@@ -18,7 +18,7 @@ def create_ply_file_in_scannet_format(vertices, labels, output_path):
 
     vertex_data = np.empty(len(vertices), dtype=[('x', 'f4'), ('y', 'f4'), ('z', 'f4'), ('label', 'i4')])
     vertex_data['x'], vertex_data['y'], vertex_data['z'] = vertices.T
-    vertex_data['label'] = np.array([coco_to_scannet[f"{label}"] for label in classes])[inverse]
+    vertex_data['label'] = np.array([coco_to_scannet.get(f"{label}", 0) for label in classes])[inverse]
 
     vertex_element = PlyElement.describe(vertex_data, 'vertex')
     PlyData([vertex_element]).write(output_path)

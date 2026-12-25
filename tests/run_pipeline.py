@@ -29,6 +29,8 @@ import torch
 
 NAMES = json.load(open("label_mapping/coco_id_to_name.json"))
 CLASSES = [NAMES[str(i)] for i in range(len(NAMES) - 1)]
+if a.masks:  # the masks can bring their own names
+    CLASSES = list(json.load(open(os.path.join(a.masks, "labels.json"))).values())
 # classes the pipeline treats differently: "floor"/"wall"/"table"/"ceiling" are never split
 PALETTE = [CLASSES.index(n) for n in ("chair", "couch", "book", "tv", "floor-wood")]
 FRAMES = iter(sorted(Path(scan).glob("frame_*.jpg")))
