@@ -40,3 +40,11 @@ python main.py --input scans/Untitled_Scan_20_18_44/
 ```
 
 7. Check the html output file in 3dscenegraph_demo/output/2025_05_30_20_18_10/plot !
+
+# Check changes to the code:
+Runs everything except Mask2Former (replaced by a stand-in, so no GPU or weights needed), prints the time per step, and compares two output folders.
+```bash
+python tests/run_pipeline.py scans/2025_05_30_20_18_10 output/before
+python tests/run_pipeline.py scans/2025_05_30_20_18_10 output/after
+python tests/compare_outputs.py output/before output/after
+```

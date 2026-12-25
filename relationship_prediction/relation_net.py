@@ -4,13 +4,8 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../")))
 import json
 import pickle
 import numpy as np
-import pandas as pd
 import torch
 import torch.nn as nn
-from torch.utils.data import DataLoader, TensorDataset
-from sklearn.model_selection import train_test_split
-import seaborn as sns
-import matplotlib.pyplot as plt
 
 class RelationNet(nn.Module):
         def __init__(self, n_names, emb_dim, n_num_feats, n_classes):
@@ -54,68 +49,40 @@ def load_model(model_path, device):
     model.eval()
     return model, name2idx, label2idx, idx2label
 
-# main function to generate edge relationships
-def generate_edge_relationship(object1, object2, model, name2idx, label2idx, idx2label):
-    
-    # Prepare input data
-    src = object1
-    tgt = object2
-    dist = np.hypot(np.hypot(src.x - tgt.x, src.y - tgt.y), src.z - tgt.z)
-    
-    # our numerical features + categorical features on top
-    input_data = {
-        'src_name': src.name,
-        'tgt_name': tgt.name,
-        'dx': src.x - tgt.x,
-        'dy': src.y - tgt.y,
-        'dz': src.z - tgt.z,
-        'dist': dist,
-        'size_x1': src.size_x,
-        'size_y1': src.size_y,
-        'size_z1': src.size_z,
-        'size_x2': tgt.size_x,
-        'size_y2': tgt.size_y,
-        'size_z2': tgt.size_z
-    }
-
+# main function to generate edge relationships, predicts all (source, target) index pairs in one batch
+def generate_edge_relationships(objects, names, pairs, model, name2idx, idx2label):
     # we return unknown if we came across objects that were not represented in the training data
-    if src.name not in name2idx or tgt.name not in name2idx:
-        return "unknown"
+    relations = ["unknown"] * len(pairs)
+    known = [k for k, (i, j) in enumerate(pairs) if names[i] in name2idx and names[j] in name2idx]
+    if not known:
+        return relations
 
-    # Convert categorical features to indices
-    cat_feats = torch.tensor([
-        name2idx[input_data['src_name']],
-        name2idx[input_data['tgt_name']]
-    ], dtype=torch.int64).unsqueeze(0)  # Add batch dimension
+    src, tgt = np.array([pairs[k] for k in known]).T
+    centers = np.array([[obj.x, obj.y, obj.z] for obj in objects])
+    sizes = np.array([[obj.size_x, obj.size_y, obj.size_z] for obj in objects])
+    delta = centers[src] - centers[tgt]
+    dist = np.hypot(np.hypot(delta[:, 0], delta[:, 1]), delta[:, 2])
 
-    num_feats = torch.tensor([
-        input_data['dx'],
-        input_data['dy'],
-        input_data['dz'],
-        input_data['dist'],
-        input_data['size_x1'],
-        input_data['size_y1'],
-        input_data['size_z1'],
-        input_data['size_x2'],
-        input_data['size_y2'],
-        input_data['size_z2']
-    ], dtype=torch.float32).unsqueeze(0)  # Add batch dimension
-
-    cat_feats = cat_feats.to(model.device)
-    num_feats = num_feats.to(model.device)
+    # our categorical features + numerical features on top
+    cat_feats = torch.tensor([[name2idx[names[i]], name2idx[names[j]]] for i, j in zip(src, tgt)], dtype=torch.int64)
+    num_feats = torch.tensor(np.column_stack([delta, dist, sizes[src], sizes[tgt]]), dtype=torch.float32)
 
     # inference on relationship model
     with torch.no_grad():
-        logits = model(cat_feats, num_feats)
-    
-    # Get predicted class and return predicted relationship
-    pred_idx = logits.argmax(dim=1).item()
-    
-    return idx2label[pred_idx]
+        predictions = model(cat_feats.to(model.device), num_feats.to(model.device)).argmax(dim=1).tolist()
+    for k, prediction in zip(known, predictions):
+        relations[k] = idx2label[prediction]
+    return relations
 
 # cannot be trained in this demo unless compile dataset from 3RScan and 3DSSG
 def main():
-        
+    # only needed for training
+    import matplotlib.pyplot as plt
+    import pandas as pd
+    import seaborn as sns
+    from sklearn.model_selection import train_test_split
+    from torch.utils.data import DataLoader, TensorDataset
+
     # load coco labels
     coco_labels_simplified = list(json.load(open('label_mapping/coco_name_to_name_simplified.json')).values())
 
@@ -259,8 +226,7 @@ def main():
                 logits = model(cat_batch, num_batch)
                 preds = logits.argmax(dim=1)
                 correct += (preds == lbl_batch).sum().item()
-                for t, p in zip(lbl_batch.view(-1), preds.view(-1)):
-                    confusion_matrix[t.long(), p.long()] += 1
+                confusion_matrix += torch.bincount(lbl_batch * n_classes + preds, minlength=n_classes ** 2).view(n_classes, n_classes).cpu()
         val_acc = correct / len(val_loader.dataset)
         loss_progression.append(avg_loss)
         

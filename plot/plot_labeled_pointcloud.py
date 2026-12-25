@@ -14,12 +14,11 @@ def create_ply_file_in_scannet_format(vertices, labels, output_path):
     # Convert labels to scannet ids
     with open('label_mapping/coco_id_to_scannet_id.json', 'r') as f:
         coco_to_scannet = json.load(f)
-    labels = [coco_to_scannet[f"{label}"] for label in labels]  # Default to 0 if not found
+    classes, inverse = np.unique(labels, return_inverse=True)
 
-    vertex_data = np.array(
-        [(v[0], v[1], v[2], l) for v, l in zip(vertices, labels)],
-        dtype=[('x', 'f4'), ('y', 'f4'), ('z', 'f4'), ('label', 'i4')]
-    )
+    vertex_data = np.empty(len(vertices), dtype=[('x', 'f4'), ('y', 'f4'), ('z', 'f4'), ('label', 'i4')])
+    vertex_data['x'], vertex_data['y'], vertex_data['z'] = vertices.T
+    vertex_data['label'] = np.array([coco_to_scannet[f"{label}"] for label in classes])[inverse]
 
     vertex_element = PlyElement.describe(vertex_data, 'vertex')
     PlyData([vertex_element]).write(output_path)
@@ -68,22 +67,12 @@ def plot_labeled_pointcloud(self, name, ids, vertices, edges, edge_relationships
     
 
     # add edges
-    edge_x = []
-    edge_y = []
-    edge_z = []
-
     coords = df[['x', 'y', 'z']].to_numpy()
     edge_coords = coords[np.array(edges)]  # shape: (num_edges, 2, 3)
 
-    edge_x = edge_coords[:, :, 0].flatten()
-    edge_y = edge_coords[:, :, 1].flatten()
-    edge_z = edge_coords[:, :, 2].flatten()
-
-    # found somewhere, not sure why write like this
-    insert_indices = np.arange(2, edge_x.size + 1, 2)
-    edge_x = np.insert(edge_x, insert_indices, None)
-    edge_y = np.insert(edge_y, insert_indices, None)
-    edge_z = np.insert(edge_z, insert_indices, None)
+    # NaN after each edge separates the line segments
+    edge_coords = np.concatenate([edge_coords, np.full((len(edge_coords), 1, 3), np.nan)], axis=1)
+    edge_x, edge_y, edge_z = edge_coords.reshape(-1, 3).T
 
     edge_trace = go.Scatter3d(x=edge_x, y=edge_y, z=edge_z, mode='lines', line=dict(color='black', width=1), hoverinfo='none')
     edge_trace.name = 'edges'
