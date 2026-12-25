@@ -22,6 +22,7 @@ from detectron2.utils.visualizer import ColorMode, Visualizer
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'Mask2Former')) 
 from mask2former import add_maskformer2_config
 
+from multi_view_instances import cluster_masks
 from utils.scenegraph3d_objects import Objects
 from utils.setup_logger import setup_logger
 from plot.plot_labeled_pointcloud import plot_labeled_pointcloud
@@ -41,6 +42,7 @@ class SceneGraph3D:
         SKIP_PROJECTION_VIZ: bool,
         SKIP_FUSED_VOTES_VIZ: bool,
         SAVE_VIZ: bool = True,
+        MULTI_VIEW_INSTANCES: bool = False,
     ):
         mp.set_start_method("spawn", force=True)
         self.logger = setup_logger(DEBUG)
@@ -52,6 +54,8 @@ class SceneGraph3D:
         self.logger.info("SAVE_VIZ: " + str(SAVE_VIZ))
         self.SAVE_OBJECTS = SAVE_OBJECTS
         self.logger.info("SAVE_OBJECTS: " + str(SAVE_OBJECTS))
+        self.MULTI_VIEW_INSTANCES = MULTI_VIEW_INSTANCES
+        self.logger.info("MULTI_VIEW_INSTANCES: " + str(MULTI_VIEW_INSTANCES))
         self.FORCE_MASK2FORMER = FORCE_MASK2FORMER
         self.logger.info("FORCE_MASK2FORMER: " + str(FORCE_MASK2FORMER))
         self.SKIP_PROJECTION_VIZ = SKIP_PROJECTION_VIZ
@@ -132,34 +136,17 @@ class SceneGraph3D:
         # create connected graph from the mesh vertices 
         self.mesh_edges = self.create_graph_edges()
 
-        # get edge boarders according to naive semantic segmentation oriented instance segmentation, neighbors of same class are assigned neighbors in instance segmentation step
-        self.edges_boarders = self.mesh_edges[np.logical_and(self.mesh_vertices_classes[self.mesh_edges[:, 0]] != self.mesh_vertices_classes[self.mesh_edges[:, 1]], 
-                                              np.logical_and(self.mesh_vertices_classes[self.mesh_edges[:, 0]] != -1, self.mesh_vertices_classes[self.mesh_edges[:, 1]] != -1))]
-        
-        # inital creation of 3d scene graph objects
-        self.objects = self.create_3dscenegraph_objects()
-
-
-        if os.path.exists(os.path.join(self.result_output_scan_path, 'post_double_check_objects.json')) and True:
-            self.logger.info("Loading post double check objects progress")
-            # progress loading
-            with open(os.path.join(self.result_output_scan_path, 'post_double_check_objects.json'), 'r') as f:
-                self.objects = [Objects(**obj) for obj in json.load(f)]
+        if self.MULTI_VIEW_INSTANCES:
+            # objects from the masks of all frames, the same object has the same id in every frame
+            self.objects = self.create_multi_view_objects(frames)
+            owner = np.full(len(self.mesh_vertices), -1)
+            for obj in self.objects:
+                owner[obj.index_set] = obj.object_id
+            edge_owners = owner[self.mesh_edges]
+            self.edges_boarders = self.mesh_edges[(edge_owners[:, 0] != edge_owners[:, 1]) & (edge_owners != -1).all(axis=1)]
+            self.update_neighbors(self.objects, self.edges_boarders)
         else:
-            # best-perspective frame instance segmentation technique
-            self.objects = self.duplicate_double_check_mask2former(self.objects, frames, observations)
-            # progress saving
-            with open(os.path.join(self.result_output_scan_path, 'post_double_check_objects.json'), 'w') as f:
-                json.dump([obj.__dict__ for obj in self.objects], f, indent=4)
-    
-        # failed attempt to use kmeans clustering for instance segmentation
-        # self.objects = self.duplicate_double_check_kmeans(self.objects)
-
-        # assign lost vertices to nearest object by using BFS
-        self.assign_lost_vertices_to_nearest_object(self.objects, self.mesh_edges, self.mesh_vertices_classes)
-
-        # after finishing the full instance segmentation, we can update the neighbors of the objects
-        self.update_neighbors(self.objects, self.edges_boarders)
+            self.create_single_view_objects(frames, observations)
 
         # option to save the objects as .ply files
         if self.SAVE_OBJECTS:
@@ -196,6 +183,86 @@ class SceneGraph3D:
         self.save_segmented_pointcloud()
 
         return self.objects, self.edge_relationships
+
+    # objects from connected vertices of one class, split by the frame that shows most instances of the class
+    def create_single_view_objects(self, frames, observations):
+        # get edge boarders according to naive semantic segmentation oriented instance segmentation, neighbors of same class are assigned neighbors in instance segmentation step
+        self.edges_boarders = self.mesh_edges[np.logical_and(self.mesh_vertices_classes[self.mesh_edges[:, 0]] != self.mesh_vertices_classes[self.mesh_edges[:, 1]], 
+                                              np.logical_and(self.mesh_vertices_classes[self.mesh_edges[:, 0]] != -1, self.mesh_vertices_classes[self.mesh_edges[:, 1]] != -1))]
+        
+        # inital creation of 3d scene graph objects
+        self.objects = self.create_3dscenegraph_objects()
+
+
+        if os.path.exists(os.path.join(self.result_output_scan_path, 'post_double_check_objects.json')) and True:
+            self.logger.info("Loading post double check objects progress")
+            # progress loading
+            with open(os.path.join(self.result_output_scan_path, 'post_double_check_objects.json'), 'r') as f:
+                self.objects = [Objects(**obj) for obj in json.load(f)]
+        else:
+            # best-perspective frame instance segmentation technique
+            self.objects = self.duplicate_double_check_mask2former(self.objects, frames, observations)
+            # progress saving
+            with open(os.path.join(self.result_output_scan_path, 'post_double_check_objects.json'), 'w') as f:
+                json.dump([obj.__dict__ for obj in self.objects], f, indent=4)
+    
+        # failed attempt to use kmeans clustering for instance segmentation
+        # self.objects = self.duplicate_double_check_kmeans(self.objects)
+
+        # assign lost vertices to nearest object by using BFS
+        self.assign_lost_vertices_to_nearest_object(self.objects, self.mesh_edges, self.mesh_vertices_classes)
+
+        # after finishing the full instance segmentation, we can update the neighbors of the objects
+        self.update_neighbors(self.objects, self.edges_boarders)
+
+    # objects by clustering the masks of all frames, see multi_view_instances.py
+    def create_multi_view_objects(self, frames):
+        segment_ids, core_ids = (np.stack(ids, axis=1) for ids in zip(*[self.visible_segment_ids(frame) for frame in frames]))
+        owner, tracks = cluster_masks(core_ids, segment_ids)
+
+        objects = []
+        for object_id, track in enumerate(tracks):
+            index_set = np.flatnonzero(owner == object_id)
+            # every mask votes for its class with the number of vertices it covers
+            votes = {}
+            for f, k in track:
+                class_id = self.frame_segments[frames[f]][k - 1]['category_id']
+                votes[class_id] = votes.get(class_id, 0) + np.count_nonzero(segment_ids[index_set, f] == k)
+            class_id = max(votes, key=votes.get)
+            best_frame = max(track, key=lambda t: np.count_nonzero(segment_ids[index_set, t[0]] == t[1]))[0]
+
+            vertices = self.mesh_vertices[index_set]
+            objects.append(Objects(f"{self.id_to_class[class_id]} #{object_id}", object_id, class_id, *vertices.mean(axis=0), *np.ptp(vertices, axis=0),
+                                   index_set=index_set, best_perspective_frame=frames[best_frame]))
+        with open(os.path.join(self.result_output_scan_path, 'object_frames.json'), 'w') as f:
+            json.dump([{"object": obj.name, "masks": {frames[frame]: k for frame, k in track}} for obj, track in zip(objects, tracks)], f, indent=1)
+        return objects
+
+    # panoptic segment id per mesh vertex in a frame, -1 where the vertex is outside of the image or hidden
+    # returns it twice: for the full masks, and for their safe inner part (no mask borders, stricter depth)
+    def visible_segment_ids(self, frame):
+        panoptic_seg, _ = self.load_panoptic_segmentation(frame)
+        border = max(panoptic_seg.shape) // 200
+        kernel = np.ones((2 * border + 1, 2 * border + 1), np.uint8)
+        labels = panoptic_seg.astype(np.uint16)
+        core_seg = np.where(cv2.erode(labels, kernel) == cv2.dilate(labels, kernel), panoptic_seg, 0)
+
+        projections, mask = self.project_mesh_vertices(frame, panoptic_seg.shape)
+        depth_error = np.abs(self.load_depth_at(frame, panoptic_seg.shape, projections) - projections[:, 2])
+        pixels = projections[:, :2].astype(int)
+        result = []
+        for seg, tolerance in ((panoptic_seg, 0.05), (core_seg, 0.03)):
+            segment_ids = np.full(len(self.mesh_vertices), -1, dtype=np.int32)
+            segment_ids[mask] = np.where(depth_error < tolerance, seg[pixels[:, 1], pixels[:, 0]], -1)
+            result.append(segment_ids)
+        return result
+
+    # measured depth in meters at projected points
+    def load_depth_at(self, frame, image_shape, projections):
+        depth_map = cv2.imread(os.path.join(self.input_scan_path, frame.replace("frame", "depth") + ".png"), cv2.IMREAD_UNCHANGED)
+        depth_map = cv2.resize(depth_map, (image_shape[1], image_shape[0]), interpolation=cv2.INTER_NEAREST) # resize to image size
+        pixels = projections[:, :2].astype(int)
+        return depth_map[pixels[:, 1], pixels[:, 0]] / 1000
 
     # this function is inspired by the Mask2Former demo script
     def run_mask2former(self): 
@@ -465,7 +532,6 @@ class SceneGraph3D:
             output_path = os.path.join(self.full_output_scan_path, frame)
 
             panoptic_seg, panoptic_seg_info = self.load_panoptic_segmentation(frame)
-            height, width = panoptic_seg.shape
 
             # project the 3d point cloud into the image and filter out points that are not in the image
             projections_filtered, projections_filtered_mask = self.project_mesh_vertices(frame, panoptic_seg.shape)
@@ -476,9 +542,7 @@ class SceneGraph3D:
             pixels = projections_filtered[:, :2].astype(int)
 
             # depth values at the projected points
-            depth_map = cv2.imread(os.path.join(self.input_scan_path, frame.replace("frame", "depth") + ".png"), cv2.IMREAD_UNCHANGED)
-            depth_map = cv2.resize(depth_map, (width, height), interpolation=cv2.INTER_NEAREST) # resize to image size
-            depth_error = np.abs(depth_map[pixels[:, 1], pixels[:, 0]] / 1000 - projections_filtered[:, 2]) # in meters
+            depth_error = np.abs(self.load_depth_at(frame, panoptic_seg.shape, projections_filtered) - projections_filtered[:, 2])
 
             # for debugging projected points
             if self.SAVE_VIZ and not self.SKIP_PROJECTION_VIZ:

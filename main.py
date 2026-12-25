@@ -51,10 +51,12 @@ SAVE_VIZ = False
 SKIP_PROJECTION_VIZ = False # if True, generating frame_XXXXX_projections.jpg will be skipped
 SKIP_FUSED_VOTES_VIZ = False # if True, generating frame_XXXXX_fused_votes.jpg will be skipped
 
+MULTI_VIEW_INSTANCES = True # if True, objects come from the masks of all frames, if False from the single best frame
+
 def main():
     args = get_parser().parse_args() # we first parse the args, see example use above
     # SceneGraph3D can be called as a class instance    
-    pipeline = SceneGraph3D(args, DEBUG, SAVE_OBJECTS, FORCE_MASK2FORMER, SKIP_PROJECTION_VIZ, SKIP_FUSED_VOTES_VIZ)
+    pipeline = SceneGraph3D(args, DEBUG, SAVE_OBJECTS, FORCE_MASK2FORMER, SKIP_PROJECTION_VIZ, SKIP_FUSED_VOTES_VIZ, MULTI_VIEW_INSTANCES=MULTI_VIEW_INSTANCES)
     pipeline.generate_3d_scene_graph() # this will run the whole pipeline and save the results in the output folder, additionally we have the result within the class instance
 
 

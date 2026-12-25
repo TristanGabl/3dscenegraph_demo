@@ -13,10 +13,13 @@ p.add_argument("scan")
 p.add_argument("output")
 p.add_argument("--repo", default=str(Path(__file__).resolve().parents[1]))
 p.add_argument("--no-viz", action="store_true")
+p.add_argument("--multi-view", action="store_true", help="objects from the masks of all frames")
+p.add_argument("--masks", help="output folder of tools/segment_frames.py, instead of the stand-in")
 p.add_argument("--debug", action="store_true")
 p.add_argument("--cell", type=float, default=0.6)
 a = p.parse_args()
 scan, output = os.path.abspath(a.scan), os.path.abspath(a.output)
+a.masks = a.masks and os.path.abspath(a.masks)
 os.chdir(a.repo)
 sys.path.insert(0, a.repo)
 
@@ -29,6 +32,11 @@ CLASSES = [NAMES[str(i)] for i in range(len(NAMES) - 1)]
 # classes the pipeline treats differently: "floor"/"wall"/"table"/"ceiling" are never split
 PALETTE = [CLASSES.index(n) for n in ("chair", "couch", "book", "tv", "floor-wood")]
 FRAMES = iter(sorted(Path(scan).glob("frame_*.jpg")))
+
+
+def real_panoptic(path):
+    folder = Path(a.masks)
+    return torch.from_numpy(np.load(folder / f"{path.stem}.npz")["segmentation"].astype(np.int32)), json.load(open(folder / f"{path.stem}.json"))
 
 
 def fake_panoptic(path):
@@ -65,7 +73,7 @@ class Predictor:
             stuff_classes=CLASSES, stuff_colors=[[i, 255 - i, 90] for i in range(len(CLASSES))])
 
     def __call__(self, image):
-        return {"panoptic_seg": fake_panoptic(next(FRAMES))}
+        return {"panoptic_seg": (real_panoptic if a.masks else fake_panoptic)(next(FRAMES))}
 
 
 class Vis:
@@ -114,11 +122,12 @@ def timed(owner, name):
 
 for n in ("run_mask2former", "distribute_panoptic_segmentations", "create_graph_edges", "create_3dscenegraph_objects",
           "duplicate_double_check_mask2former", "assign_lost_vertices_to_nearest_object", "update_neighbors",
-          "save_object_vertices", "save_segmented_pointcloud"):
-    timed(SceneGraph3D, n)
+          "create_multi_view_objects", "save_object_vertices", "save_segmented_pointcloud"):
+    if hasattr(SceneGraph3D, n):
+        timed(SceneGraph3D, n)
 
 args = types.SimpleNamespace(input=[scan], output=output, opts=[], config_file="")
-pipe = SceneGraph3D(args, a.debug, True, False, False, False, SAVE_VIZ=not a.no_viz)
+pipe = SceneGraph3D(args, a.debug, True, False, False, False, SAVE_VIZ=not a.no_viz, **({"MULTI_VIEW_INSTANCES": True} if a.multi_view else {}))
 t = time.perf_counter()
 pipe.generate_3d_scene_graph()
 times["total"] = time.perf_counter() - t

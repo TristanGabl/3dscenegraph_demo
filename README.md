@@ -41,6 +41,16 @@ python main.py --input scans/Untitled_Scan_20_18_44/
 
 7. Check the html output file in 3dscenegraph_demo/output/2025_05_30_20_18_10/plot !
 
+# Same object, same id in every image:
+Mask2Former numbers its masks anew in every image. `multi_view_instances.py` links them through the mesh: two masks are one object if most images that see both agree. `result/object_frames.json` lists the masks of each object per image. Set `MULTI_VIEW_INSTANCES = False` in `main.py` for the method of the thesis (one image decides).
+
+![Ids before and after](.read_me_images/same_object_ids.jpg)
+
+Try it without a GPU, with saved Mask2Former masks (made by `tools/segment_frames.py`):
+```bash
+python tests/run_pipeline.py scans/2025_05_30_20_18_10 output/multi_view --masks tests/example_masks --multi-view
+```
+
 # Check changes to the code:
 Runs everything except Mask2Former (replaced by a stand-in, so no GPU or weights needed), prints the time per step, and compares two output folders.
 ```bash
