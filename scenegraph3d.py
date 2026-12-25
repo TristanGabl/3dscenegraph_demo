@@ -344,11 +344,10 @@ class SceneGraph3D:
             pbar.set_description(f"Checking for duplicates (mask2former): {obj.name}")
             pbar.update()    
 
-            # segment ids at the projected points, only for the vertices inside of the image
+            # segment id of each vertex in index_set, -1 (never matches) if it is outside of the image
             if best_perspective_frame not in segment_ids_cache:
                 segment_ids_cache[best_perspective_frame] = self.vertex_segment_ids(best_perspective_frame)
             point_values = segment_ids_cache[best_perspective_frame][index_set]
-            point_values = point_values[point_values != -1]
             
             # If there are multiple unique values for the object's class, split the object
             self.logger.info(f"Object {obj.name} has multiple segments in the panoptic segmentation.")
