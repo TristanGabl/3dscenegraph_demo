@@ -32,7 +32,7 @@ PROMPTS = {
     "picture": "picture", "mirror": "mirror-stuff", "tv": "tv", "laptop": "laptop", "keyboard": "keyboard", "bottle": "bottle",
     "cup": "cup", "book": "book", "backpack": "backpack", "bag": "handbag", "box": "box", "potted plant": "potted plant",
     "power strip": "power strip", "cable": "cable", "shoe": "shoe", "trash can": "trash can", "towel": "towel",
-    "clothes": "clothes", "sink": "sink", "toilet": "toilet",
+    "clothes": "clothes", "sink": "sink", "toilet": "toilet", "microwave": "microwave", "refrigerator": "refrigerator", "suitcase": "suitcase",
 }
 coco = json.loads((Path(__file__).resolve().parents[1] / "label_mapping/coco_id_to_name.json").read_text())
 names = [coco[str(i)] for i in range(133)]
