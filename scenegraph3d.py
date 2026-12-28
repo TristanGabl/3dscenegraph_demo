@@ -23,6 +23,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'Mask2Former'))
 from mask2former import add_maskformer2_config
 
 from masks import load_masks, split_segmentation
+from mesh_depth import render_depth
 from multi_view_instances import cluster_masks
 from utils.scenegraph3d_objects import Objects
 from utils.setup_logger import setup_logger
@@ -271,11 +272,33 @@ class SceneGraph3D:
         kernel = np.ones((2 * border + 1, 2 * border + 1), np.uint8)
 
         projections, in_image = self.project_mesh_vertices(frame, shape)
-        depth_error = np.abs(self.load_depth_at(frame, shape, projections) - projections[:, 2])
+        depth_error = np.abs(self.mesh_depth_at(frame, shape, projections) - projections[:, 2])
         x, y = projections[:, :2].astype(int).T
         vertices = np.flatnonzero(in_image)
         return [(name, vertices[(mask[y, x] > 0) & (depth_error < 0.05)], vertices[(cv2.erode(mask, kernel)[y, x] > 0) & (depth_error < 0.03)])
                 for name, mask in zip(names, masks)]
+
+    # depth of the mesh itself in meters at projected points
+    # it fits to the vertices better than the measured depth, which is coarse and blurred at object borders
+    def mesh_depth_at(self, frame, image_shape, projections):
+        scale = 512 / max(image_shape)
+        height, width = round(image_shape[0] * scale), round(image_shape[1] * scale)
+        depth_map = render_depth(*self.camera_coordinates(frame, (height, width), image_shape), self.mesh_faces, height, width)
+        rows = (projections[:, 1] * height / image_shape[0]).astype(int)
+        columns = (projections[:, 0] * width / image_shape[1]).astype(int)
+        return depth_map[rows, columns]
+
+    # x and y in pixels of an image of the given shape and the depth of all vertices, also of those outside of the image
+    def camera_coordinates(self, frame, shape, image_shape):
+        with open(os.path.join(self.full_output_scan_path, frame + '.json'), 'r') as f:
+            image_info = json.load(f)
+        with np.errstate(divide='ignore', invalid='ignore'):  # vertices exactly beside the camera
+            if self.scan_type == "scannet":
+                points = self.mesh_vertices_homogeneous @ np.linalg.inv(np.reshape(image_info['Pose'], (4, 4))).T
+                x, y, z = np.array(image_info['calibrationColorIntrinsic'])[:3, :3] @ points[:, :3].T
+                return x / z * shape[1] / image_shape[1], y / z * shape[0] / image_shape[0], z
+            mvp = np.reshape(image_info['projectionMatrix'], (4, 4)) @ np.linalg.inv(np.reshape(image_info['cameraPoseARFrame'], (4, 4)))
+            return self.project_points_to_image(self.mesh_vertices_homogeneous, mvp, shape[1], shape[0]).T
 
     # measured depth in meters at projected points
     def load_depth_at(self, frame, image_shape, projections):
