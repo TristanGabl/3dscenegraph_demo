@@ -97,7 +97,7 @@ def plot_labeled_pointcloud(self, name, ids, vertices, edges, edge_relationships
 
     for i, obj1 in enumerate(objects):
         for j in range(i + 1, len(objects)):
-            if edge_relationships[i][j] == "":
+            if edge_relationships[i][j] == "" and edge_relationships[j][i] == "":
                 continue
             obj2 = objects[j]
             x0, y0, z0 = obj1.x, obj1.y, obj1.z
@@ -107,7 +107,7 @@ def plot_labeled_pointcloud(self, name, ids, vertices, edges, edge_relationships
             edge_y += [y0, y1, None]
             edge_z += [z0, z1, None]
             
-            text = f"{obj1.name} {edge_relationships[i][j]} {obj2.name} <|> {obj2.name} {edge_relationships[j][i]} {obj1.name}"
+            text = " <|> ".join(f"{a.name} {relation} {b.name}" for a, relation, b in ((obj1, edge_relationships[i][j], obj2), (obj2, edge_relationships[j][i], obj1)) if relation)
             
             mx, my, mz = (x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2
             midpoints.append((mx, my, mz))

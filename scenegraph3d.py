@@ -28,15 +28,11 @@ from multi_view_instances import cluster_masks
 from utils.scenegraph3d_objects import Objects
 from utils.setup_logger import setup_logger
 from plot.plot_labeled_pointcloud import plot_labeled_pointcloud
-from object_pairs import close_pairs
+from relationship_prediction.predict_graph import predict_relations
 from relationship_prediction.relation_net import generate_edge_relationships, load_model
 # from utils.open_clip_ import compute_similarity
 # from utils.find_clusters import find_best_kmeans_clusters
 
-
-# largest distance in meters between the surfaces of two objects that get an edge
-# the relation network has no answer "no relation", so far pairs would only add wrong relations
-MAX_PAIR_GAP = 0.1
 
 # the whole generation is doine within this class
 class SceneGraph3D:
@@ -152,11 +148,6 @@ class SceneGraph3D:
         if self.MULTI_VIEW_INSTANCES:
             # objects from the masks of all frames, the same object has the same id in every frame
             self.objects = self.create_multi_view_objects(frames)
-            # objects get an edge when their surfaces are close, also if a hole or an unassigned strip of the mesh lies between them
-            self.pair_gaps = close_pairs([self.mesh_vertices[obj.index_set] for obj in self.objects], MAX_PAIR_GAP)
-            for i, j in self.pair_gaps:
-                self.objects[i].neighbors.append(j)
-                self.objects[j].neighbors.append(i)
         else:
             self.create_single_view_objects(frames, observations)
 
@@ -165,17 +156,26 @@ class SceneGraph3D:
             self.save_object_vertices(self.objects)
         
         
-        coco_name_to_name_simplified = json.load(open("label_mapping/coco_name_to_name_simplified.json", 'r'))
-        relation_net_model, name2idx, label2idx, idx2label = load_model("relationship_prediction/relation_model.pth", self.device)
         self.edge_relationships = [["" for _ in range(len(self.objects))] for _ in range(len(self.objects))]
-        # both directions of every neighboring pair, predicted in one batch
-        pairs = {pair for obj in self.objects for n in obj.neighbors for pair in ((obj.object_id, n), (n, obj.object_id))}
-        pairs = sorted(pairs)
-        names = [obj.name.split(" #")[0] for obj in self.objects]
-        names = [coco_name_to_name_simplified.get(name, name) for name in names] # names outside of COCO stay as they are
-        relations = generate_edge_relationships(self.objects, names, pairs, relation_net_model, name2idx, idx2label)
-        for (i, j), relation in zip(pairs, relations):
-            self.edge_relationships[i][j] = relation
+        if self.MULTI_VIEW_INSTANCES:
+            # graph network: several relations per pair are possible, and also none
+            self.relation_scores = predict_relations([self.mesh_vertices[obj.index_set] for obj in self.objects], [obj.name.split(" #")[0] for obj in self.objects])
+            for (i, j), scores in self.relation_scores.items():
+                self.edge_relationships[i][j] = ", ".join(scores)
+                for a, b in ((i, j), (j, i)):
+                    if b not in self.objects[a].neighbors:
+                        self.objects[a].neighbors.append(b)
+        else:
+            coco_name_to_name_simplified = json.load(open("label_mapping/coco_name_to_name_simplified.json", 'r'))
+            relation_net_model, name2idx, label2idx, idx2label = load_model("relationship_prediction/relation_model.pth", self.device)
+            # both directions of every neighboring pair, predicted in one batch
+            pairs = {pair for obj in self.objects for n in obj.neighbors for pair in ((obj.object_id, n), (n, obj.object_id))}
+            pairs = sorted(pairs)
+            names = [obj.name.split(" #")[0] for obj in self.objects]
+            names = [coco_name_to_name_simplified.get(name, name) for name in names] # names outside of COCO stay as they are
+            relations = generate_edge_relationships(self.objects, names, pairs, relation_net_model, name2idx, idx2label)
+            for (i, j), relation in zip(pairs, relations):
+                self.edge_relationships[i][j] = relation
 
         self.logger.info("Finished generating edge relationships")
 

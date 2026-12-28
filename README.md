@@ -42,6 +42,13 @@ python main.py --input scans/Untitled_Scan_20_18_44/
 
 7. Check the html output file in 3dscenegraph_demo/output/2025_05_30_20_18_10/plot !
 
+# Relations from a graph network:
+With objects from all images (`MULTI_VIEW_INSTANCES`), a graph network fills the edges. Objects are nodes, pairs up to 50 cm apart are edges. Every relation gets its own yes/no score, so a pair can have several relations or none. Trained on 3RScan and 3DSSG:
+```
+python tools/prepare_3dssg.py <3RScan dir> <3DSSG dir> graphs.pkl
+python tools/train_relations.py graphs.pkl <output dir>
+```
+
 # Same object, same id in every image:
 Mask2Former numbers its masks anew in every image. `multi_view_instances.py` links them through the mesh: two masks are one object if most images that see both agree. `result/object_frames.json` lists the masks of each object per image. The masks of an image may overlap (a seat and its toilet), and objects that only one image shows are dropped. Set `MULTI_VIEW_INSTANCES = False` in `main.py` for the method of the thesis (one image decides).
 
