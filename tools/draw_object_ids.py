@@ -2,7 +2,7 @@
 
     python tools/draw_object_ids.py <scan dir> <picture> <masks dir>=<output dir>=<title> ...
 """
-import glob, json, sys
+import json, sys
 from pathlib import Path
 
 import cv2
@@ -24,7 +24,7 @@ def bar(text, height=44):
 
 rows = []
 for masks, output, title in runs:
-    objects = json.load(open(glob.glob(f"{output}/*/result/object_frames.json")[0]))
+    objects = json.load(open(f"{output}/{scan.resolve().name}/result/object_frames.json"))
     row = []
     for frame in frames:
         image = cv2.resize(cv2.imread(str(scan / f"{frame}.jpg")), (W, H), interpolation=cv2.INTER_AREA)
