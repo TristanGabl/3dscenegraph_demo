@@ -8,6 +8,9 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from masks import load_masks
+
 scan, picture, runs = Path(sys.argv[1]), sys.argv[2], [r.split("=") for r in sys.argv[3:]]
 frames = [p.stem for p in sorted(scan.glob("frame_*.jpg"))]
 frames = [frames[i] for i in np.linspace(0, len(frames) - 1, 5).round().astype(int)]
@@ -25,11 +28,11 @@ for masks, output, title in runs:
     row = []
     for frame in frames:
         image = cv2.resize(cv2.imread(str(scan / f"{frame}.jpg")), (W, H), interpolation=cv2.INTER_AREA)
-        seg = cv2.resize(np.load(f"{masks}/{frame}.npz")["segmentation"], (W, H), interpolation=cv2.INTER_NEAREST)
+        frame_masks = [cv2.resize(m, (W, H), interpolation=cv2.INTER_NEAREST) > 0 for m in load_masks(masks, frame)[0]]
         labels = []
         for i, obj in enumerate(objects):
-            if frame in obj["masks"] and (seg == obj["masks"][frame]).any():
-                m = seg == obj["masks"][frame]
+            m = np.any([frame_masks[k - 1] for k in obj["masks"].get(frame, [])], axis=0)
+            if m.any():
                 image[m] = 0.45 * image[m] + 0.55 * np.array(colors[i])
                 # label at the point that is farthest from the border of the mask
                 y, x = np.unravel_index(cv2.distanceTransform(np.pad(m, 1).astype(np.uint8), cv2.DIST_L2, 5)[1:-1, 1:-1].argmax(), m.shape)

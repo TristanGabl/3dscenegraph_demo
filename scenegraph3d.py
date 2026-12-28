@@ -22,6 +22,7 @@ from detectron2.utils.visualizer import ColorMode, Visualizer
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'Mask2Former')) 
 from mask2former import add_maskformer2_config
 
+from masks import load_masks, split_segmentation
 from multi_view_instances import cluster_masks
 from utils.scenegraph3d_objects import Objects
 from utils.setup_logger import setup_logger
@@ -43,6 +44,7 @@ class SceneGraph3D:
         SKIP_FUSED_VOTES_VIZ: bool,
         SAVE_VIZ: bool = True,
         MULTI_VIEW_INSTANCES: bool = False,
+        MASKS_PATH: str = None, # masks of tools/segment_frames_sam3.py for the multi-view objects, instead of the panoptic segments
     ):
         mp.set_start_method("spawn", force=True)
         self.logger = setup_logger(DEBUG)
@@ -55,6 +57,7 @@ class SceneGraph3D:
         self.SAVE_OBJECTS = SAVE_OBJECTS
         self.logger.info("SAVE_OBJECTS: " + str(SAVE_OBJECTS))
         self.MULTI_VIEW_INSTANCES = MULTI_VIEW_INSTANCES
+        self.MASKS_PATH = MASKS_PATH
         self.logger.info("MULTI_VIEW_INSTANCES: " + str(MULTI_VIEW_INSTANCES))
         self.FORCE_MASK2FORMER = FORCE_MASK2FORMER
         self.logger.info("FORCE_MASK2FORMER: " + str(FORCE_MASK2FORMER))
@@ -222,45 +225,57 @@ class SceneGraph3D:
 
     # objects by clustering the masks of all frames, see multi_view_instances.py
     def create_multi_view_objects(self, frames):
-        segment_ids, core_ids = (np.stack(ids, axis=1) for ids in zip(*[self.visible_segment_ids(frame) for frame in frames]))
-        owner, tracks = cluster_masks(core_ids, segment_ids)
+        class_to_id = {name: i for i, name in self.id_to_class.items()}
+        frame_of, numbers, class_ids, full_masks, core_masks = [], [], [], [], []
+        for f, frame in enumerate(frames):
+            for k, (name, full, core) in enumerate(self.visible_masks(frame), 1):
+                frame_of.append(f)
+                numbers.append(k)
+                class_ids.append(class_to_id[name])
+                full_masks.append(full)
+                core_masks.append(core)
+        structure = [self.id_to_class[c].startswith(("wall", "floor", "ceiling-merged")) for c in class_ids]
+        owner, tracks = cluster_masks(frame_of, core_masks, len(self.mesh_vertices), full_masks, structure)
 
         objects = []
         for object_id, track in enumerate(tracks):
             index_set = np.flatnonzero(owner == object_id)
             # every mask votes for its class with the number of vertices it covers
+            covered = {m: np.count_nonzero(owner[full_masks[m]] == object_id) for m in track}
             votes = {}
-            for f, k in track:
-                class_id = self.frame_segments[frames[f]][k - 1]['category_id']
-                votes[class_id] = votes.get(class_id, 0) + np.count_nonzero(segment_ids[index_set, f] == k)
+            for m in track:
+                votes[class_ids[m]] = votes.get(class_ids[m], 0) + covered[m]
             class_id = max(votes, key=votes.get)
-            best_frame = max(track, key=lambda t: np.count_nonzero(segment_ids[index_set, t[0]] == t[1]))[0]
+            best_frame = frame_of[max(track, key=covered.get)]
 
             vertices = self.mesh_vertices[index_set]
             objects.append(Objects(f"{self.id_to_class[class_id]} #{object_id}", object_id, class_id, *vertices.mean(axis=0), *np.ptp(vertices, axis=0),
                                    index_set=index_set, best_perspective_frame=frames[best_frame]))
         with open(os.path.join(self.result_output_scan_path, 'object_frames.json'), 'w') as f:
-            json.dump([{"object": obj.name, "masks": {frames[frame]: k for frame, k in track}} for obj, track in zip(objects, tracks)], f, indent=1)
+            json.dump([{"object": obj.name, "masks": {frames[i]: [numbers[m] for m in track if frame_of[m] == i] for i in sorted({frame_of[m] for m in track})}}
+                       for obj, track in zip(objects, tracks)], f, indent=1)
         return objects
 
-    # panoptic segment id per mesh vertex in a frame, -1 where the vertex is outside of the image or hidden
-    # returns it twice: for the full masks, and for their safe inner part (no mask borders, stricter depth)
-    def visible_segment_ids(self, frame):
-        panoptic_seg, _ = self.load_panoptic_segmentation(frame)
-        border = max(panoptic_seg.shape) // 200
+    # name and visible mesh vertices of every mask in a frame
+    # the vertices come twice: for the full mask, and for its safe inner part (no mask borders, stricter depth)
+    def visible_masks(self, frame):
+        if self.MASKS_PATH:
+            masks, names = load_masks(self.MASKS_PATH, frame)
+        else:
+            panoptic_seg, segments = self.load_panoptic_segmentation(frame)
+            masks, names = split_segmentation(panoptic_seg, segments), [self.id_to_class[s['category_id']] for s in segments]
+        if not names:
+            return []
+        shape = masks.shape[1:]
+        border = max(shape) // 200
         kernel = np.ones((2 * border + 1, 2 * border + 1), np.uint8)
-        labels = panoptic_seg.astype(np.uint16)
-        core_seg = np.where(cv2.erode(labels, kernel) == cv2.dilate(labels, kernel), panoptic_seg, 0)
 
-        projections, mask = self.project_mesh_vertices(frame, panoptic_seg.shape)
-        depth_error = np.abs(self.load_depth_at(frame, panoptic_seg.shape, projections) - projections[:, 2])
-        pixels = projections[:, :2].astype(int)
-        result = []
-        for seg, tolerance in ((panoptic_seg, 0.05), (core_seg, 0.03)):
-            segment_ids = np.full(len(self.mesh_vertices), -1, dtype=np.int32)
-            segment_ids[mask] = np.where(depth_error < tolerance, seg[pixels[:, 1], pixels[:, 0]], -1)
-            result.append(segment_ids)
-        return result
+        projections, in_image = self.project_mesh_vertices(frame, shape)
+        depth_error = np.abs(self.load_depth_at(frame, shape, projections) - projections[:, 2])
+        x, y = projections[:, :2].astype(int).T
+        vertices = np.flatnonzero(in_image)
+        return [(name, vertices[(mask[y, x] > 0) & (depth_error < 0.05)], vertices[(cv2.erode(mask, kernel)[y, x] > 0) & (depth_error < 0.03)])
+                for name, mask in zip(names, masks)]
 
     # measured depth in meters at projected points
     def load_depth_at(self, frame, image_shape, projections):

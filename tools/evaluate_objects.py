@@ -10,12 +10,15 @@ Same object over the images; a sighting is one true object that is visible in on
     wrong links: masks inside of an object that show another true object than most of its masks
 Walls, floors and ceilings do not count, and neither do vertices without a label (as in the MultiScan benchmark).
 """
-import argparse, json
+import argparse, json, sys
 from pathlib import Path
 
 import cv2
 import numpy as np
 from scipy.optimize import linear_sum_assignment
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from masks import load_masks
 
 STRUCTURE = {"wall", "shower_wall", "short_wall", "stall_wall", "low_wall", "floor", "shower_floor", "ceiling", "suspended_ceiling"}
 MIN_VERTICES = 100  # smaller true objects are ignored, as in the ScanNet benchmark
@@ -51,46 +54,41 @@ def score_shapes(true, n_true, counted, found, n_found, seen):
     return result, best, counted
 
 
-def score_images(true, n_true, counted, mask_ids, object_of_mask, n_found):
-    """mask_ids: (vertices, frames), -1 = not visible, 0 = no mask; object_of_mask: {(frame, mask): object}"""
-    n_frames = mask_ids.shape[1]
-    sightings, with_mask = 0, 0
-    linked = np.zeros((n_true, n_found + 1), int)
-    shown = {}
-    for f in range(n_frames):
-        visible = mask_ids[:, f] >= 0
-        t, m = np.where(visible, true, -1), np.where(mask_ids[:, f] > 0, mask_ids[:, f], -1)
-        n_masks = max(m.max(), 0) + 1
-        inter, iou = overlaps(t, n_true, m, n_masks)
-        for g in np.flatnonzero(counted & (np.bincount(t[t >= 0], minlength=n_true) >= MIN_SIGHTING)):
-            sightings += 1
-            k = iou[g].argmax()
-            if iou[g, k] >= 0.5:
-                with_mask += 1
-                linked[g, object_of_mask.get((f, int(k)), n_found)] += 1
-        for k in range(1, n_masks):
-            if (f, k) in object_of_mask and inter[:, k].sum() >= 30:
-                shown.setdefault(object_of_mask[f, k], []).append(int(inter[:, k].argmax()))
-    rows, cols = linear_sum_assignment(-linked[:, :n_found]) if n_found else ([], [])
+def score_images(true, n_true, counted, visible, masks, object_of_mask, n_found):
+    """visible: (vertices, frames); masks: list of (frame, visible vertices of the mask); object_of_mask: object or -1"""
+    size = np.stack([np.bincount(true[v & (true >= 0)], minlength=n_true) for v in visible.T], axis=1)
+    fitting, shown = {}, {}
+    for (f, vertices), obj in zip(masks, object_of_mask):
+        labels = true[vertices][true[vertices] >= 0]
+        inter = np.bincount(labels, minlength=n_true)
+        for g in np.flatnonzero(inter / np.maximum(size[:, f] + len(vertices) - inter, 1) >= 0.5):
+            fitting.setdefault((g, f), set()).add(obj)
+        if obj >= 0 and len(labels) >= 30:
+            shown.setdefault(obj, []).append(int(inter.argmax()))
+    sightings = [(g, f) for g, f in zip(*np.nonzero(size >= MIN_SIGHTING)) if counted[g]]
+    linked = np.zeros((n_true, n_found), int)
+    for g, f in sightings:
+        for obj in fitting.get((g, f), set()) - {-1}:
+            linked[g, obj] += 1
     links = [(len(g), max(g.count(x) for x in set(g))) for g in shown.values()]
-    return {"sightings": sightings, "with mask": with_mask, "linked": int(linked[rows, cols].sum()),
+    return {"sightings": len(sightings), "with mask": sum(s in fitting for s in sightings), "linked": int(linked[linear_sum_assignment(-linked)].sum()),
             "links": sum(n for n, _ in links), "wrong links": sum(n - most for n, most in links)}
 
 
-def visible_mask_ids(scan, frame, vertices, masks):
+def look(scan, frame, vertices, folder):
+    """which vertices the image sees, and the visible vertices of each of its masks"""
     info = json.loads((scan / f"{frame}.json").read_text())
     clip = np.c_[vertices, np.ones(len(vertices))] @ (np.reshape(info["projectionMatrix"], (4, 4)) @ np.linalg.inv(np.reshape(info["cameraPoseARFrame"], (4, 4)))).T
     depth = cv2.imread(str(scan / f"{frame.replace('frame', 'depth')}.png"), cv2.IMREAD_UNCHANGED) / 1000
-    result = np.full(len(vertices), -1)
     front = np.flatnonzero(clip[:, 3] > 0.05)
     x, y = (clip[front, 0] / clip[front, 3] + 1) / 2, (1 - clip[front, 1] / clip[front, 3]) / 2
     ok = (x >= 0) & (x < 1) & (y >= 0) & (y < 1)
     front, x, y = front[ok], x[ok], y[ok]
     look_up = lambda image: image[(y * image.shape[0]).astype(int), (x * image.shape[1]).astype(int)]
     near = np.abs(look_up(depth) - clip[front, 3]) < 0.05
-    seg = np.load(masks / f"{frame}.npz")["segmentation"] if masks else np.zeros((1, 1), int)
-    result[front[near]] = look_up(seg)[near]
-    return result
+    visible = np.zeros(len(vertices), bool)
+    visible[front[near]] = True
+    return visible, [front[near & (look_up(mask) > 0)] for mask in (load_masks(folder, frame)[0] if folder else [])]
 
 
 def summary(r):
@@ -129,14 +127,17 @@ if __name__ == "__main__":
     for i, o in enumerate(objects):
         found[o["index_set"]] = i
     frames = sorted(f.stem for f in a.scan.glob("frame_*.jpg"))
-    mask_ids = np.stack([visible_mask_ids(a.scan, f, vertices, masks) for f in frames], axis=1)
+    visible, frame_masks = zip(*[look(a.scan, f, vertices, masks) for f in frames])
+    visible = np.stack(visible, axis=1)
 
-    result, best, counted = score_shapes(true, n_true, counted, found, len(objects), (mask_ids >= 0).any(axis=1))
+    result, best, counted = score_shapes(true, n_true, counted, found, len(objects), visible.any(axis=1))
     result["found objects"] = len(objects)
     if masks and (folder / "object_frames.json").exists():
         tracks = json.loads((folder / "object_frames.json").read_text())
-        object_of_mask = {(frames.index(f), k): i for i, t in enumerate(tracks) for f, k in t["masks"].items()}
-        result |= score_images(true, n_true, counted, mask_ids, object_of_mask, len(objects))
+        owner = {(f, k): i for i, t in enumerate(tracks) for f, numbers in t["masks"].items() for k in numbers}
+        all_masks = [(i, m) for i, of_frame in enumerate(frame_masks) for m in of_frame]
+        owners = [owner.get((frames[i], k), -1) for i, of_frame in enumerate(frame_masks) for k in range(1, len(of_frame) + 1)]
+        result |= score_images(true, n_true, counted, visible, all_masks, owners, len(objects))
     print(summary(result))
     print("IoU per true object:", ", ".join(f"{names[g]} {best[g]:.2f}" for g in np.flatnonzero(counted)))
     if a.json:

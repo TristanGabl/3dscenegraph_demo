@@ -30,7 +30,13 @@ assert shapes(true, true != 3) == (2, 2, 0)                                     
 # 5 images; mask number = true object + 1, so mask 1 is the wall
 ids = np.repeat(np.where(true >= 0, true + 1, 0)[:, None], 5, axis=1)
 links = {(f, g + 1): g for f in range(5) for g in range(4)}
-images = lambda ids, links, n=4: tuple(score_images(true, 4, counted, ids, links, n).values())
+
+
+def images(ids, links, n=4):
+    masks = {(f, k): np.flatnonzero(ids[:, f] == k) for f in range(5) for k in np.unique(ids[:, f]) if k > 0}
+    return tuple(score_images(true, 4, counted, ids >= 0, [(f, v) for (f, _), v in masks.items()], [links.get(m, -1) for m in masks], n).values())
+
+
 assert images(ids, links) == (15, 15, 15, 20, 0)                                 # perfect
 split = links | {(3, 2): 4, (4, 2): 4}
 assert images(ids, split, 5) == (15, 15, 13, 20, 0)                              # object 1 falls apart: 3 + 2 images

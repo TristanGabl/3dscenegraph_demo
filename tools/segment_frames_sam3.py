@@ -44,7 +44,7 @@ names += [n for n in dict.fromkeys(PROMPTS.values()) if n not in names]
 device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
 processor = Sam3Processor.from_pretrained("facebook/sam3")
 model = Sam3Model.from_pretrained("facebook/sam3").to(device).eval()
-a.output.mkdir(parents=True, exist_ok=True)
+(a.output / "all").mkdir(parents=True, exist_ok=True)
 
 texts = {}  # the text features are the same for every image
 with torch.inference_mode():
@@ -64,6 +64,11 @@ for path in sorted(a.scan.glob("frame_*.jpg"))[:a.limit]:
                 model(vision_embeds=vision, **texts[prompt]), threshold=a.threshold, mask_threshold=0.5,
                 target_sizes=inputs["original_sizes"].tolist())[0]
             found += [(float(s), name, m.cpu().numpy().astype(bool)) for s, m in zip(result["scores"], result["masks"])]
+
+    # all masks as found; they can overlap, which the single layer below cannot show
+    if found:
+        np.savez_compressed(a.output / "all" / f"{path.stem}.npz", masks=np.packbits(np.stack([m for _, _, m in found]), axis=-1),
+                            scores=[s for s, _, _ in found], names=[n for _, n, _ in found], width=image.width)
 
     # the same thing found with two names: keep the better score
     found.sort(key=lambda x: -x[0])

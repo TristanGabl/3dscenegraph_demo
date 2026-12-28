@@ -129,7 +129,7 @@ for n in ("run_mask2former", "distribute_panoptic_segmentations", "create_graph_
         timed(SceneGraph3D, n)
 
 args = types.SimpleNamespace(input=[scan], output=output, opts=[], config_file="")
-pipe = SceneGraph3D(args, a.debug, True, False, False, False, SAVE_VIZ=not a.no_viz, **({"MULTI_VIEW_INSTANCES": True} if a.multi_view else {}))
+pipe = SceneGraph3D(args, a.debug, True, False, False, False, SAVE_VIZ=not a.no_viz, **({"MULTI_VIEW_INSTANCES": True, "MASKS_PATH": a.masks} if a.multi_view else {}))
 t = time.perf_counter()
 pipe.generate_3d_scene_graph()
 times["total"] = time.perf_counter() - t
