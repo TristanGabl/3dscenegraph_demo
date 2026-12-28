@@ -12,7 +12,7 @@ scan, picture, runs = Path(sys.argv[1]), sys.argv[2], [r.split("=") for r in sys
 frames = [p.stem for p in sorted(scan.glob("frame_*.jpg"))]
 frames = [frames[i] for i in np.linspace(0, len(frames) - 1, 5).round().astype(int)]
 W, H = 560, 420
-colors = [tuple(int(c) for c in cv2.cvtColor(np.uint8([[[(i * 67) % 180, 190, 235]]]), cv2.COLOR_HSV2BGR)[0, 0]) for i in range(60)]
+colors = [tuple(int(c) for c in cv2.cvtColor(np.uint8([[[(i * 67) % 180, 190, 235]]]), cv2.COLOR_HSV2BGR)[0, 0]) for i in range(500)]
 
 
 def bar(text, height=44):

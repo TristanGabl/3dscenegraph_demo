@@ -4,7 +4,7 @@
 # ///
 """SAM 3 with a free list of object names, same output format as segment_frames.py.
 
-    uv run tools/segment_frames_sam3.py <scan dir> <output dir> [--limit N]
+    uv run tools/segment_frames_sam3.py <scan dir> <output dir> [--limit N] [--prompts tools/prompts/scannet200.txt]
 
 Needs access to https://huggingface.co/facebook/sam3 and a Hugging Face login (`hf auth login`).
 """
@@ -20,6 +20,7 @@ p = argparse.ArgumentParser()
 p.add_argument("scan", type=Path)
 p.add_argument("output", type=Path)
 p.add_argument("--limit", type=int)
+p.add_argument("--prompts", type=Path, help="text file with one object name per line, instead of the list below")
 p.add_argument("--threshold", type=float, default=0.5)
 p.add_argument("--duplicate-iou", type=float, default=0.7)
 a = p.parse_args()
@@ -34,14 +35,22 @@ PROMPTS = {
     "power strip": "power strip", "cable": "cable", "shoe": "shoe", "trash can": "trash can", "towel": "towel",
     "clothes": "clothes", "sink": "sink", "toilet": "toilet", "microwave": "microwave", "refrigerator": "refrigerator", "suitcase": "suitcase",
 }
+if a.prompts:
+    PROMPTS = {n: PROMPTS.get(n, n) for n in a.prompts.read_text().splitlines() if n}
 coco = json.loads((Path(__file__).resolve().parents[1] / "label_mapping/coco_id_to_name.json").read_text())
 names = [coco[str(i)] for i in range(133)]
-names += [n for n in PROMPTS.values() if n not in names]
+names += [n for n in dict.fromkeys(PROMPTS.values()) if n not in names]
 
 device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
 processor = Sam3Processor.from_pretrained("facebook/sam3")
 model = Sam3Model.from_pretrained("facebook/sam3").to(device).eval()
 a.output.mkdir(parents=True, exist_ok=True)
+
+texts = {}  # the text features are the same for every image
+with torch.inference_mode():
+    for prompt in PROMPTS:
+        text = processor(text=prompt, return_tensors="pt").to(device)
+        texts[prompt] = {"text_embeds": model.get_text_features(**text), "attention_mask": text.attention_mask}
 
 for path in sorted(a.scan.glob("frame_*.jpg"))[:a.limit]:
     t = time.time()
@@ -51,9 +60,8 @@ for path in sorted(a.scan.glob("frame_*.jpg"))[:a.limit]:
         inputs = processor(images=image, return_tensors="pt").to(device)
         vision = model.get_vision_features(pixel_values=inputs.pixel_values)
         for prompt, name in PROMPTS.items():
-            text = processor(text=prompt, return_tensors="pt").to(device)
             result = processor.post_process_instance_segmentation(
-                model(vision_embeds=vision, **text), threshold=a.threshold, mask_threshold=0.5,
+                model(vision_embeds=vision, **texts[prompt]), threshold=a.threshold, mask_threshold=0.5,
                 target_sizes=inputs["original_sizes"].tolist())[0]
             found += [(float(s), name, m.cpu().numpy().astype(bool)) for s, m in zip(result["scores"], result["masks"])]
 
@@ -63,6 +71,8 @@ for path in sorted(a.scan.glob("frame_*.jpg"))[:a.limit]:
     for score, name, mask in found:
         if mask.any() and all((mask & m).sum() / (mask | m).sum() < a.duplicate_iou for _, _, m in kept):
             kept.append((score, name, mask))
+
+    kept = kept[:255]  # ids are 8 bit
 
     # large masks first, so that a pillow lies on top of the bed
     kept.sort(key=lambda x: -x[2].sum())
