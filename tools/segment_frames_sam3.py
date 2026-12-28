@@ -41,6 +41,21 @@ coco = json.loads((Path(__file__).resolve().parents[1] / "label_mapping/coco_id_
 names = [coco[str(i)] for i in range(133)]
 names += [n for n in dict.fromkeys(PROMPTS.values()) if n not in names]
 
+
+
+def quarter_turns(paths):
+    """How often np.rot90 has to turn each image until it is upright; from the camera poses (y is up in phone scans)."""
+    turns = {}
+    for path in paths:
+        info = json.loads(path.with_suffix(".json").read_text()) if path.with_suffix(".json").exists() else {}
+        if "cameraPoseARFrame" in info:
+            right, up = np.reshape(info["cameraPoseARFrame"], (4, 4))[1, :2]  # the up direction, seen in the image
+            if np.hypot(right, up) > 0.3:  # else the camera looks straight up or down
+                turns[path] = round(np.degrees(np.arctan2(right, up)) / 90) % 4
+    usual = max(set(turns.values()), key=list(turns.values()).count) if turns else 0
+    return {path: turns.get(path, usual) for path in paths}
+
+
 device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
 processor = Sam3Processor.from_pretrained("facebook/sam3")
 model = Sam3Model.from_pretrained("facebook/sam3").to(device).eval()
@@ -52,9 +67,11 @@ with torch.inference_mode():
         text = processor(text=prompt, return_tensors="pt").to(device)
         texts[prompt] = {"text_embeds": model.get_text_features(**text), "attention_mask": text.attention_mask}
 
-for path in sorted(a.scan.glob("frame_*.jpg"))[:a.limit]:
+for path, turn in quarter_turns(sorted(a.scan.glob("frame_*.jpg"))[:a.limit]).items():
     t = time.time()
     image = Image.open(path).convert("RGB")
+    width, height = image.size
+    image = Image.fromarray(np.rot90(np.array(image), turn))  # SAM 3 misses many objects in sideways images
     found = []  # score, name, mask
     with torch.inference_mode():
         inputs = processor(images=image, return_tensors="pt").to(device)
@@ -63,12 +80,12 @@ for path in sorted(a.scan.glob("frame_*.jpg"))[:a.limit]:
             result = processor.post_process_instance_segmentation(
                 model(vision_embeds=vision, **texts[prompt]), threshold=a.threshold, mask_threshold=0.5,
                 target_sizes=inputs["original_sizes"].tolist())[0]
-            found += [(float(s), name, m.cpu().numpy().astype(bool)) for s, m in zip(result["scores"], result["masks"])]
+            found += [(float(s), name, np.rot90(m.cpu().numpy().astype(bool), -turn)) for s, m in zip(result["scores"], result["masks"])]
 
     # all masks as found; they can overlap, which the single layer below cannot show
     if found:
         np.savez_compressed(a.output / "all" / f"{path.stem}.npz", masks=np.packbits(np.stack([m for _, _, m in found]), axis=-1),
-                            scores=[s for s, _, _ in found], names=[n for _, n, _ in found], width=image.width)
+                            scores=[s for s, _, _ in found], names=[n for _, n, _ in found], width=width)
 
     # the same thing found with two names: keep the better score
     found.sort(key=lambda x: -x[0])
@@ -81,7 +98,7 @@ for path in sorted(a.scan.glob("frame_*.jpg"))[:a.limit]:
 
     # large masks first, so that a pillow lies on top of the bed
     kept.sort(key=lambda x: -x[2].sum())
-    raw = np.zeros((image.height, image.width), np.uint8)
+    raw = np.zeros((height, width), np.uint8)
     for i, (_, _, mask) in enumerate(kept, 1):
         raw[mask] = i
     segmentation, segments = np.zeros_like(raw), []
