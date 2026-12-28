@@ -21,6 +21,7 @@ pip install pandas==2.2.3
 pip install plyfile==1.1
 pip install open3d==0.19.0
 pip install seaborn==0.13.2
+pip install scipy==1.15.3
 ```
 5. Run through mask2former installation by stepping through mask2former_install_help.ipynb notebook. This can be a bit tricky without a nvidia gpu, please help yourself to other sources on installation issues. Sometimes need to run "git clone https:/github.com/facebookresearch/Mask2Former.git" in terminal manually before.
 

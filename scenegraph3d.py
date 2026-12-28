@@ -28,10 +28,15 @@ from multi_view_instances import cluster_masks
 from utils.scenegraph3d_objects import Objects
 from utils.setup_logger import setup_logger
 from plot.plot_labeled_pointcloud import plot_labeled_pointcloud
+from object_pairs import close_pairs
 from relationship_prediction.relation_net import generate_edge_relationships, load_model
 # from utils.open_clip_ import compute_similarity
 # from utils.find_clusters import find_best_kmeans_clusters
 
+
+# largest distance in meters between the surfaces of two objects that get an edge
+# the relation network has no answer "no relation", so far pairs would only add wrong relations
+MAX_PAIR_GAP = 0.1
 
 # the whole generation is doine within this class
 class SceneGraph3D:
@@ -147,12 +152,11 @@ class SceneGraph3D:
         if self.MULTI_VIEW_INSTANCES:
             # objects from the masks of all frames, the same object has the same id in every frame
             self.objects = self.create_multi_view_objects(frames)
-            owner = np.full(len(self.mesh_vertices), -1)
-            for obj in self.objects:
-                owner[obj.index_set] = obj.object_id
-            edge_owners = owner[self.mesh_edges]
-            self.edges_boarders = self.mesh_edges[(edge_owners[:, 0] != edge_owners[:, 1]) & (edge_owners != -1).all(axis=1)]
-            self.update_neighbors(self.objects, self.edges_boarders)
+            # objects get an edge when their surfaces are close, also if a hole or an unassigned strip of the mesh lies between them
+            self.pair_gaps = close_pairs([self.mesh_vertices[obj.index_set] for obj in self.objects], MAX_PAIR_GAP)
+            for i, j in self.pair_gaps:
+                self.objects[i].neighbors.append(j)
+                self.objects[j].neighbors.append(i)
         else:
             self.create_single_view_objects(frames, observations)
 
@@ -779,20 +783,6 @@ class SceneGraph3D:
             if object_id_0 not in objects[object_id_1].neighbors:
                 objects[object_id_1].neighbors.append(object_id_0)
         
-        # option to expand neigbors to all objects that are close to each other
-        if (False):
-            for i, obj1 in enumerate(objects):
-                for j, obj2 in enumerate(objects):
-                    if i != j:
-                        distance = np.linalg.norm(
-                        np.array([obj1.x, obj1.y, obj1.z]) - np.array([obj2.x, obj2.y, obj2.z])
-                        )
-                        if distance <= 1.0:
-                            if obj2.object_id not in obj1.neighbors:
-                                obj1.neighbors.append(obj2.object_id)
-                            if obj1.object_id not in obj2.neighbors:
-                                obj2.neighbors.append(obj1.object_id)
-
         self.logger.info("Updated neighbors!")
 
     # not pretty but works
