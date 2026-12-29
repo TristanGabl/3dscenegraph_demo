@@ -46,7 +46,7 @@ python main.py --input scans/Untitled_Scan_20_18_44/
 With objects from all images (`MULTI_VIEW_INSTANCES`), a graph network fills the edges. Objects are nodes, pairs up to 50 cm apart are edges. Every relation gets its own yes/no score, so a pair can have several relations or none. Trained on 3RScan and 3DSSG:
 ```
 python tools/prepare_3dssg.py <3RScan dir> <3DSSG dir> graphs.pkl
-python tools/train_relations.py graphs.pkl <output dir>
+python tools/train_relations.py graphs.pkl <output dir> --name-noise
 ```
 
 # Same object, same id in every image:

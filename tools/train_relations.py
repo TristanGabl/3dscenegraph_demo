@@ -40,9 +40,37 @@ def load(path, name_table):
     return [g for g in graphs if len(g["pairs"])]
 
 
-def batch(graphs, device, augment=None, names=True):
+class NameNoise:
+    """Wrong names as a 2D model gives them: a similar name (bed -> mattress), a vague one (object), rarely any other."""
+    VAGUE = ["object", "furniture", "decoration", "item"]
+
+    def __init__(self, table, similar=0.25, vague=0.08, other=0.04, neighbors=8):
+        self.names, self.p = table["names"].tolist(), (similar, vague, other)
+        self.embeddings = table["embeddings"].astype(np.float32)
+        likeness = self.embeddings @ self.embeddings.T
+        np.fill_diagonal(likeness, -1)
+        self.similar = np.argsort(-likeness, axis=1)[:, :neighbors]
+        self.index = {n: i for i, n in enumerate(self.names)}
+        self.vague = [self.index[n] for n in self.VAGUE if n in self.index]
+
+    def __call__(self, names, embeddings, rng):
+        out, kind = embeddings.copy(), rng.random(len(names))
+        similar, vague, other = np.cumsum(self.p)
+        for k, n in enumerate(names):
+            if kind[k] < similar and n in self.index:
+                out[k] = self.embeddings[rng.choice(self.similar[self.index[n]])]
+            elif similar <= kind[k] < vague:
+                out[k] = self.embeddings[rng.choice(self.vague)]
+            elif vague <= kind[k] < other:
+                out[k] = self.embeddings[rng.integers(len(self.names))]
+        return out
+
+
+def batch(graphs, device, augment=None, names=True, noise=None):
     points, boxes, features = ([g[k].astype(np.float32) for g in graphs] for k in ("points", "boxes", "pair_features"))
     embeddings = np.concatenate([g["embeddings"] for g in graphs])
+    if augment is not None and noise is not None:
+        embeddings = noise([n for g in graphs for n in g["names"]], embeddings, augment)
     if augment is not None:  # turn and mirror every room, hide some names
         for k in range(len(graphs)):
             t = augment.random() * 2 * np.pi
@@ -140,6 +168,8 @@ if __name__ == "__main__":
     p.add_argument("--rounds", type=int, default=3); p.add_argument("--epochs", type=int, default=40)
     p.add_argument("--seed", type=int, default=0); p.add_argument("--batch", type=int, default=8)
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    p.add_argument("--name-noise", action="store_true", help="train with some similar, vague and wrong names")
+    p.add_argument("--evaluate", action="store_true", help="only score the network that is already in the output dir")
     p.add_argument("--baselines", action="store_true", help="only score the rules and the thesis network")
     a = p.parse_args()
     a.graphs, a.output = Path(a.graphs).resolve(), a.output.resolve()
@@ -151,6 +181,10 @@ if __name__ == "__main__":
     dev = [g for g in graphs if g["split"] == "train" and g["room"] in held_out]
     test = [g for g in graphs if g["split"] == "validation"]
     assert not {g["room"] for g in test} & set(rooms), "rooms in train and test"
+    noise = NameNoise(table)
+    # the same wrong names for every network that is compared
+    noisy = lambda graphs, seed: [{**g, "embeddings": noise(g["names"], g["embeddings"], np.random.default_rng([seed, k]))} for k, g in enumerate(graphs)]
+    dev_noisy, test_noisy = noisy(dev, 1), noisy(test, 2)
     y_dev, y_test = (np.concatenate([g["y"] for g in x]) for x in (dev, test))
     missed = sum(g["missed"] for g in test)
     a.output.mkdir(parents=True, exist_ok=True)
@@ -179,11 +213,11 @@ if __name__ == "__main__":
     optimizer = torch.optim.AdamW(model.parameters(), 1e-3, weight_decay=1e-2)
     schedule = torch.optim.lr_scheduler.OneCycleLR(optimizer, 2e-3, total_steps=steps, pct_start=0.1)
     best, start = -1, time.time()
-    for epoch in range(1, a.epochs + 1):
+    for epoch in range(1, 0 if a.evaluate else a.epochs + 1):
         model.train()
         order, total = rng.permutation(len(train)), 0
         for k in range(0, len(train), a.batch):
-            x, target = batch([train[i] for i in order[k:k + a.batch]], a.device, rng)
+            x, target = batch([train[i] for i in order[k:k + a.batch]], a.device, rng, noise=noise if a.name_noise else None)
             loss = loss_of(model(*x), target)
             optimizer.zero_grad(); loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -191,19 +225,21 @@ if __name__ == "__main__":
             total += loss.item()
         if epoch % 2 and epoch != a.epochs:
             continue
-        score = np.nanmean(average_precision(y_dev, predict(model, dev, a.device), 0))
+        score = np.mean([np.nanmean(average_precision(y_dev, predict(model, d, a.device), 0)) for d in ((dev, dev_noisy) if a.name_noise else (dev,))])
         if score > best:
-            best, best_epoch = score, epoch
-            torch.save({"model": model.state_dict(), "relations": RELATIONS, "rounds": a.rounds}, a.output / "relation_graph_net.pth")
+            best = score
+            torch.save({"model": model.state_dict(), "relations": RELATIONS, "rounds": a.rounds, "epoch": epoch}, a.output / "relation_graph_net.pth")
         print(f"epoch {epoch} loss {total / np.ceil(len(train) / a.batch):.4f} dev mAP {score:.3f} {time.time() - start:.0f}s", flush=True)
 
-    checkpoint = torch.load(a.output / "relation_graph_net.pth", map_location=a.device)
+    checkpoint = torch.load(a.output / "relation_graph_net.pth", map_location=a.device, weights_only=False)
     model.load_state_dict(checkpoint["model"])
-    checkpoint["thresholds"] = best_thresholds(y_dev, predict(model, dev, a.device))
-    result = {"rounds": a.rounds, "seed": a.seed, "best_epoch": best_epoch, "relations": RELATIONS, "test_count": (y_test.sum(0) + missed).tolist()}
-    for key, names in (("with names", True), ("without names", False)):
-        s = predict(model, test, a.device, names)
+    # limits that suit true and wrong names
+    checkpoint["thresholds"] = best_thresholds(np.concatenate([y_dev, y_dev]), np.concatenate([predict(model, d, a.device) for d in (dev, dev_noisy)]))
+    result = {"rounds": a.rounds, "seed": a.seed, "best_epoch": checkpoint.get("epoch"), "relations": RELATIONS, "test_count": (y_test.sum(0) + missed).tolist()}
+    for key, graphs, names in (("with names", test, True), ("wrong names", test_noisy, True), ("without names", test, False)):
+        s = predict(model, graphs, a.device, names)
         result[key] = {"ap": average_precision(y_test, s, missed).tolist(), "f1": f1(y_test, s > checkpoint["thresholds"], missed).tolist()}
         print(f"{key}: mAP {np.nanmean(result[key]['ap']):.3f}, mean F1 {np.mean(result[key]['f1']):.3f}")
-    torch.save(checkpoint, a.output / "relation_graph_net.pth")
-    json.dump(result, open(a.output / "result.json", "w"), indent=1)
+    if not a.evaluate:
+        torch.save(checkpoint, a.output / "relation_graph_net.pth")
+        json.dump(result, open(a.output / "result.json", "w"), indent=1)
