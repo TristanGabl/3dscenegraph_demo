@@ -40,7 +40,7 @@ unzip scans/Untitled_Scan_20_18_44.zip -d scans/
 python main.py --input scans/Untitled_Scan_20_18_44/ 
 ```
 
-7. Check the html output file in 3dscenegraph_demo/output/2025_05_30_20_18_10/plot !
+7. Open 3dscenegraph_demo/output/2025_05_30_20_18_10/plot/explorer.html in a browser: the room with its graph. Click an object to see its relations.
 
 # Relations from a graph network:
 With objects from all images (`MULTI_VIEW_INSTANCES`), a graph network fills the edges. Objects are nodes, pairs up to 50 cm apart are edges. Every relation gets its own yes/no score, so a pair can have several relations or none. Trained on 3RScan and 3DSSG:

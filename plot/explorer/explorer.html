@@ -1,0 +1,383 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scene graph</title>
+<style>
+:root { --bg:#14161a; --panel:#1d2026; --line:#30343d; --text:#e9ebef; --soft:#9aa1ad; --support:#ffb454; --attached:#5cc8ff; --near:#aab0bb; }
+* { box-sizing:border-box }
+html, body { margin:0; height:100%; background:var(--bg); color:var(--text); font:14px/1.4 system-ui, sans-serif; overflow:hidden }
+#view { position:absolute; inset:0 300px 0 0 }
+#view canvas { display:block; outline:none }
+#labels { position:absolute; inset:0; overflow:hidden; pointer-events:none }
+.node { position:absolute; left:0; top:0; display:flex; align-items:center; gap:5px; cursor:pointer; pointer-events:auto; white-space:nowrap; border:0; background:none; color:var(--text); font:inherit; padding:0 }
+.node i { width:11px; height:11px; margin-left:-5.5px; border-radius:50%; border:2px solid var(--bg); flex:none }
+.node span { background:#14161acc; border-radius:4px; padding:0 5px; font-size:12px }
+.node.quiet span { visibility:hidden }
+.node.hot span { background:var(--text); color:var(--bg); font-weight:600; visibility:visible }
+.node.dim { opacity:.18 }
+.relation { position:absolute; left:0; top:0; white-space:nowrap; font-size:12px; font-weight:600; padding:0 6px; border-radius:9px; color:#14161a }
+aside { position:absolute; right:0; top:0; bottom:0; width:300px; background:var(--panel); border-left:1px solid var(--line); display:flex; flex-direction:column }
+.controls { padding:12px; border-bottom:1px solid var(--line); display:grid; gap:10px }
+.controls label { display:flex; align-items:center; gap:10px; color:var(--soft) }
+input[type=range] { flex:1; accent-color:var(--text) }
+input[type=search] { width:100%; padding:7px 9px; border-radius:6px; border:1px solid var(--line); background:var(--bg); color:var(--text); font:inherit }
+.chips { display:flex; flex-wrap:wrap; gap:6px }
+.chips button { font:inherit; font-size:12px; padding:2px 8px; border-radius:10px; border:1px solid var(--c, var(--line)); background:none; color:var(--soft); cursor:pointer }
+.chips button[aria-pressed=true] { background:var(--c, var(--line)); color:var(--on, var(--text)) }
+#list { overflow:auto; flex:1; padding:8px }
+#list button { display:flex; width:100%; justify-content:space-between; gap:8px; text-align:left; font:inherit; color:inherit; background:none; border:0; padding:5px 8px; border-radius:6px; cursor:pointer }
+#list button:hover, button:focus-visible { background:var(--line); outline:none }
+#list small { color:var(--soft) }
+#list h2 { font-size:18px; margin:6px 8px 10px }
+#list .r { justify-content:flex-start; flex-wrap:wrap }
+#list .r b { color:var(--c); font-weight:600 }
+#back { color:var(--soft)!important }
+@media (max-width:700px) { #view { inset:0 0 45% 0 } aside { width:auto; left:0; top:55%; border-left:0; border-top:1px solid var(--line) } }
+</style>
+</head>
+<body>
+<div id="view"><div id="labels"></div></div>
+<aside>
+  <div class="controls">
+    <input type="search" id="search" placeholder="Search" aria-label="Search objects">
+    <div class="chips" id="relations"></div>
+    <div class="chips"><button id="photo" aria-pressed="true">Photo</button><button id="colored" aria-pressed="false">Objects</button></div>
+    <label>Lift graph <input type="range" id="lift" min="0" max="1" step="0.01"></label>
+  </div>
+  <div id="list"></div>
+</aside>
+<script type="importmap">{"imports":{"three":"data:text/javascript;base64,__THREE__","controls":"data:text/javascript;base64,__CONTROLS__"}}</script>
+<script type="application/json" id="data">__DATA__</script>
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "controls";
+
+THREE.ColorManagement.enabled = false; // colors are shown as they are
+const $ = id => document.getElementById(id);
+const data = JSON.parse($("data").textContent);
+const decode = (text, Type) => new Type(Uint8Array.from(atob(text), c => c.charCodeAt(0)).buffer);
+const { objects, edges } = data;
+const STRUCTURE = /^(wall|floor|ceiling)/;
+const GROUP = { "close by": "near" };
+for (const r of ["standing on", "lying on", "supported by", "standing in", "lying in"]) GROUP[r] = "support";
+const COLOR = { support: "#ffb454", attached: "#5cc8ff", near: "#aab0bb" };
+const group = r => GROUP[r] || "attached";
+objects.forEach((o, i) => { o.id = i; o.structure = STRUCTURE.test(o.name); o.color = new THREE.Color().setHSL((i * 0.381966) % 1, 0.65, 0.6); });
+const label = o => objects.filter(p => p.name === o.name).length > 1 ? `${o.name} ${o.id}` : o.name;
+objects.forEach(o => o.label = label(o));
+
+// ---- room
+const quantized = decode(data.vertices, Uint16Array), n = quantized.length / 3;
+const position = new Float32Array(n * 3);
+for (let i = 0; i < n * 3; i++) position[i] = data.low[i % 3] + quantized[i] * data.step;
+const photo = decode(data.colors, Uint8Array), owner = decode(data.owner, Uint16Array);
+const geometry = new THREE.BufferGeometry();
+geometry.setAttribute("position", new THREE.BufferAttribute(position, 3));
+geometry.setAttribute("color", new THREE.BufferAttribute(new Uint8Array(n * 3), 3, true));
+geometry.setIndex(new THREE.BufferAttribute(decode(data.faces, Uint32Array), 1));
+geometry.computeVertexNormals();
+geometry.computeBoundingBox();
+const box = geometry.boundingBox, size = box.getSize(new THREE.Vector3()), center = box.getCenter(new THREE.Vector3());
+// back faces stay hidden, so walls and ceiling open up when they are between the viewer and the room
+const room = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.FrontSide }));
+const scene = new THREE.Scene();
+scene.background = new THREE.Color("#14161a");
+scene.add(room);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+$("view").prepend(renderer.domElement);
+const camera = new THREE.PerspectiveCamera(45, 1, 0.02, 200);
+camera.up.set(0, 0, 1);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.maxPolarAngle = Math.PI * 0.95;
+
+// ---- state
+const state = { selected: null, hovered: null, lift: 0, photo: true, off: new Set() };
+$("lift").value = state.lift;
+const visible = e => e.relations.filter(r => !state.off.has(r));
+const touches = (e, i) => e.source === i || e.target === i;
+const shown = () => edges.filter(e => visible(e).length && (state.selected === null
+  ? !(objects[e.source].structure && objects[e.target].structure) : touches(e, state.selected)));
+const neighbors = i => new Set(edges.filter(e => touches(e, i) && visible(e).length).flatMap(e => [e.source, e.target]));
+
+function paint() {
+  const out = geometry.attributes.color.array, near = state.selected === null ? null : neighbors(state.selected);
+  const tint = objects.map(o => o.color.toArray().map(c => c * 255));
+  for (let v = 0; v < n; v++) {
+    const o = owner[v], known = o < objects.length;
+    let r = photo[3 * v], g = photo[3 * v + 1], b = photo[3 * v + 2];
+    const light = 0.45 + 0.75 * (r + g + b) / 765;
+    const mix = !known ? 0 : o === state.selected || o === state.hovered ? 0.55 : state.photo ? 0 : 1;
+    if (mix) { const t = tint[o]; r += (t[0] * light - r) * mix; g += (t[1] * light - g) * mix; b += (t[2] * light - b) * mix; }
+    if (near && o !== state.selected && o !== state.hovered && !near.has(o)) {
+      const gray = 24 + 0.2 * (r + g + b) / 3; r = gray; g = gray; b = gray + 4;
+    }
+    out[3 * v] = Math.min(255, r); out[3 * v + 1] = Math.min(255, g); out[3 * v + 2] = Math.min(255, b);
+  }
+  geometry.attributes.color.needsUpdate = true;
+}
+
+// ---- graph
+const graph = new THREE.Group();
+scene.add(graph);
+const lifted = c => new THREE.Vector3(c[0], c[1], c[2] + state.lift * size.z * 1.15);
+const anchor = o => lifted(o.center);
+const thick = Math.max(size.x, size.y) * 0.0022;
+let relationLabels = [];
+
+function drawGraph() {
+  graph.traverse(m => { m.geometry?.dispose(); m.material?.dispose(); });
+  graph.clear();
+  relationLabels.forEach(l => l.element.remove());
+  relationLabels = [];
+  const drawn = new Set(), list = shown();
+  for (const e of list) {
+    const relations = visible(e), back = list.find(f => f.source === e.target && f.target === e.source);
+    const same = back && visible(back).join() === relations.join();
+    if (same && drawn.has(back)) continue;
+    drawn.add(e);
+    const a = lifted(e.from || objects[e.source].center), b = lifted(e.to || objects[e.target].center), length = a.distanceTo(b);
+    if (length < 1e-6) continue;
+    const middle = a.clone().lerp(b, 0.5);
+    const side = new THREE.Vector3().subVectors(b, a).cross(camera.up).normalize();
+    middle.addScaledVector(side, back && !same ? length * 0.12 : 0).setZ(middle.z + (e.from || e.to ? 0 : length * 0.08));
+    const kind = group(relations[0]), curve = new THREE.QuadraticBezierCurve3(a, middle, b);
+    const material = new THREE.MeshBasicMaterial({ color: COLOR[kind], transparent: true, opacity: kind === "near" && state.selected === null ? 0.35 : 0.95, depthTest: false });
+    const add = (g, m = material) => { const mesh = new THREE.Mesh(g, m); mesh.renderOrder = 2; graph.add(mesh); return mesh; };
+    add(new THREE.TubeGeometry(curve, 16, kind === "near" ? thick * 0.6 : thick, 6));
+    if (!same && kind !== "near") {
+      const height = Math.min(thick * 9, length * 0.45), at = Math.max(0.5, 1 - height * 1.6 / length), cone = add(new THREE.ConeGeometry(height * 0.36, height, 12));
+      cone.position.copy(curve.getPoint(at));
+      cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), curve.getTangent(at));
+    }
+    if (state.selected !== null) {
+      const element = document.createElement("div");
+      element.className = "relation";
+      element.textContent = relations.join(", ");
+      element.style.background = COLOR[kind];
+      $("labels").append(element);
+      relationLabels.push({ element, at: curve.getPoint(0.5) });
+    }
+  }
+  const used = new Set(list.flatMap(e => [e.source, e.target]));
+  if (state.selected !== null) used.add(state.selected);
+  objects.forEach(o => o.used = used.has(o.id));
+  if (state.lift > 0.02) {
+    const points = objects.filter(o => state.selected === null ? !o.structure || o.used : o.used).flatMap(o => [new THREE.Vector3(...o.center), anchor(o)]);
+    const stems = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(points),
+      new THREE.LineBasicMaterial({ color: "#ffffff", transparent: true, opacity: state.selected === null ? 0.16 : 0.5, depthTest: false }));
+    stems.renderOrder = 1;
+    graph.add(stems);
+  }
+}
+
+for (const o of objects) {
+  o.element = document.createElement("button");
+  o.element.className = "node";
+  o.element.innerHTML = "<i></i><span></span>";
+  o.element.firstChild.style.background = `#${o.color.getHexString()}`;
+  o.element.lastChild.textContent = o.label;
+  o.element.onclick = () => select(o.id);
+  o.element.onpointerenter = () => hover(o.id);
+  o.element.onpointerleave = () => hover(null);
+  $("labels").append(o.element);
+}
+
+const p = new THREE.Vector3();
+function place(element, at, dx, dy) {
+  p.copy(at).project(camera);
+  const x = (p.x + 1) / 2 * renderer.domElement.clientWidth, y = (1 - p.y) / 2 * renderer.domElement.clientHeight;
+  element.style.display = p.z < 1 ? "" : "none";
+  element.style.transform = `translate(${x}px, ${y}px) translate(${dx}, ${dy})`;
+  return [x, y];
+}
+function placeLabels() {
+  const taken = [];
+  const free = (x, y, w, h) => {
+    const r = [x, y, x + w, y + h];
+    if (taken.some(t => r[0] < t[2] && r[2] > t[0] && r[1] < t[3] && r[3] > t[1])) return false;
+    taken.push(r);
+    return true;
+  };
+  const rank = o => o.id === state.hovered || o.id === state.selected ? 0 : o.used && !o.structure ? 1 : o.structure ? 3 : 2;
+  const order = [...objects].sort((a, b) => rank(a) - rank(b) || b.extent - a.extent);
+  for (const o of order.filter(o => rank(o) === 0)) label(o);
+  for (const l of relationLabels) { 
+    const [x, y] = place(l.element, l.at, "-50%", "-50%"), w = l.element.offsetWidth;
+    // the nearest free row above or below
+    const shift = [0, 20, -20, 40, -40, 60, -60, 80].find(d => free(x - w / 2, y - 9 + d, w, 18)) ?? 0;
+    if (shift) l.element.style.transform = `translate(${x}px, ${y + shift}px) translate(-50%, -50%)`;
+  }
+  for (const o of order.filter(o => rank(o) > 0)) label(o);
+  function label(o) {
+    const hidden = o.structure && !o.used && state.hovered !== o.id;
+    o.element.hidden = hidden;
+    if (hidden) { o.element.style.display = "none"; return; }
+    const [x, y] = place(o.element, anchor(o), "0", "-50%");
+    const hot = o.id === state.hovered || o.id === state.selected, dim = state.selected !== null && !o.used && !hot;
+    o.element.classList.toggle("hot", hot);
+    o.element.classList.toggle("dim", dim);
+    o.element.classList.toggle("quiet", !hot && (dim || !free(x - 6, y - 9, o.element.offsetWidth + 4, 18)));
+  }
+}
+
+// ---- side panel
+const button = (parent, text, action, extra = "") => {
+  const b = document.createElement("button");
+  b.textContent = text;
+  b.onclick = action;
+  if (extra) { const s = document.createElement("small"); s.textContent = extra; b.append(s); }
+  parent.append(b);
+  return b;
+};
+function drawList() {
+  const list = $("list"), query = $("search").value.trim().toLowerCase();
+  list.replaceChildren();
+  if (state.selected !== null && !query) {
+    const o = objects[state.selected], h = document.createElement("h2");
+    button(list, "← All objects", () => select(null)).id = "back";
+    h.textContent = o.label;
+    list.append(h);
+    const mine = edges.filter(e => touches(e, o.id) && visible(e).length);
+    const seen = new Set();
+    for (const e of [...mine.filter(e => e.source === o.id), ...mine.filter(e => e.target === o.id)]) {
+      const other = objects[e.source === o.id ? e.target : e.source];
+      for (const r of visible(e)) {
+        if (r === "close by" && seen.has(other.id)) continue;
+        if (r === "close by") seen.add(other.id);
+        const b = button(list, "", () => select(other.id)), part = (tag, text) => { const s = document.createElement(tag); s.textContent = text; b.append(s); return s; };
+        b.className = "r";
+        part("span", objects[e.source].label);
+        part("b", r).style.setProperty("--c", COLOR[group(r)]);
+        part("span", objects[e.target].label);
+        if (e.scores?.[r] !== undefined) part("small", `${Math.round(e.scores[r] * 100)} %`);
+        b.onpointerenter = () => hover(other.id);
+        b.onpointerleave = () => hover(null);
+      }
+    }
+    if (!mine.length) { const s = document.createElement("small"); s.textContent = "No relations"; s.style.padding = "8px"; list.append(s); }
+    return;
+  }
+  const found = objects.filter(o => o.label.toLowerCase().includes(query)).sort((a, b) => a.structure - b.structure || a.label.localeCompare(b.label, "en", { numeric: true }));
+  for (const o of found) {
+    const count = edges.filter(e => touches(e, o.id) && visible(e).length).length;
+    const b = button(list, o.label, () => { $("search").value = ""; select(o.id); }, count || "");
+    b.onpointerenter = () => hover(o.id);
+    b.onpointerleave = () => hover(null);
+  }
+  if (!found.length) { const s = document.createElement("small"); s.textContent = "Nothing found"; s.style.padding = "8px"; list.append(s); }
+}
+const counts = {};
+edges.forEach(e => e.relations.forEach(r => counts[r] = (counts[r] || 0) + 1));
+for (const r of Object.keys(counts).sort((a, b) => group(a).localeCompare(group(b)) || counts[b] - counts[a])) {
+  const b = button($("relations"), r, () => {
+    state.off.has(r) ? state.off.delete(r) : state.off.add(r);
+    b.setAttribute("aria-pressed", !state.off.has(r));
+    refresh();
+  });
+  b.setAttribute("aria-pressed", true);
+  b.style.setProperty("--c", COLOR[group(r)]);
+  b.style.setProperty("--on", "#14161a");
+}
+
+// ---- interaction
+let dirty = true, flight = null;
+function refresh() { paint(); drawGraph(); drawList(); dirty = true; }
+function hover(i) { if (state.hovered !== i) { state.hovered = i; paint(); dirty = true; } }
+function select(i) {
+  state.selected = i;
+  state.hovered = null;
+  refresh();
+  $("list").scrollTop = 0;
+  if (i === null) return fly(home.target, home.position);
+  const points = [...neighbors(i)].filter(k => !objects[k].structure || k === i).concat(i).flatMap(k => [new THREE.Vector3(...objects[k].center), anchor(objects[k])]);
+  const sphere = new THREE.Box3().setFromPoints(points).getBoundingSphere(new THREE.Sphere());
+  const distance = Math.max(sphere.radius * 2.8, Math.min(objects[i].extent * 2.2, home.position.distanceTo(home.target)), 0.6);
+  const direction = camera.position.clone().sub(controls.target).normalize();
+  fly(sphere.center, sphere.center.clone().addScaledVector(direction, distance));
+}
+function fly(target, to) {
+  flight = { t: 0, from: camera.position.clone(), to: to.clone(), a: controls.target.clone(), b: target.clone() };
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) flight.t = 0.999;
+}
+const ray = new THREE.Raycaster(), pointer = new THREE.Vector2();
+function pick(event) {
+  const r = renderer.domElement.getBoundingClientRect();
+  pointer.set((event.clientX - r.left) / r.width * 2 - 1, 1 - (event.clientY - r.top) / r.height * 2);
+  ray.setFromCamera(pointer, camera);
+  const hit = ray.intersectObject(room)[0];
+  return hit && owner[hit.face.a] < objects.length ? owner[hit.face.a] : null;
+}
+let down = null, last = 0;
+renderer.domElement.addEventListener("pointerdown", e => { down = [e.clientX, e.clientY]; flight = null; });
+renderer.domElement.addEventListener("pointerup", e => {
+  if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 5) { const i = pick(e); if (i !== null || state.selected !== null) select(i); }
+  down = null;
+});
+renderer.domElement.addEventListener("pointermove", e => {
+  if (e.buttons || e.pointerType === "touch" || performance.now() - last < 60) return;
+  last = performance.now();
+  const i = pick(e);
+  hover(i);
+  renderer.domElement.style.cursor = i === null ? "" : "pointer";
+});
+addEventListener("keydown", e => { if (e.key === "Escape") { $("search").value = ""; select(null); } });
+$("search").oninput = drawList;
+$("lift").oninput = e => { 
+  const before = { target: home.target, distance: home.position.distanceTo(home.target) };
+  state.lift = +e.target.value;
+  setHome();
+  // the camera follows, seen from the same side
+  const offset = camera.position.clone().sub(controls.target).multiplyScalar(home.position.distanceTo(home.target) / before.distance);
+  controls.target.add(home.target).sub(before.target);
+  camera.position.copy(controls.target).add(offset);
+  drawGraph();
+  dirty = true;
+};
+const colors = photoMode => { state.photo = photoMode; $("photo").setAttribute("aria-pressed", photoMode); $("colored").setAttribute("aria-pressed", !photoMode); paint(); dirty = true; };
+$("photo").onclick = () => colors(true);
+$("colored").onclick = () => colors(false);
+controls.addEventListener("change", () => dirty = true);
+
+const home = {};
+function setHome() {
+  const target = center.clone().setZ(center.z + size.z * (0.7 * state.lift - 0.05)), aspect = Math.min(1, camera.aspect);
+  home.target = target;
+  home.position = target.clone().add(new THREE.Vector3(0.55, -0.8, 0.95).normalize().multiplyScalar(Math.max(size.x, size.y, size.z * 1.5) * (1.15 + 0.35 * state.lift) / aspect));
+}
+new ResizeObserver(() => {
+  const { clientWidth: w, clientHeight: h } = $("view");
+  renderer.setSize(w, h);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  const first = !home.target;
+  setHome();
+  if (first) { camera.position.copy(home.position); controls.target.copy(home.target); }
+  dirty = true;
+}).observe($("view"));
+function frame() {
+  requestAnimationFrame(frame);
+  if (flight) {
+    flight.t = Math.min(1, flight.t + 1 / 35);
+    const s = flight.t * flight.t * (3 - 2 * flight.t);
+    camera.position.lerpVectors(flight.from, flight.to, s);
+    controls.target.lerpVectors(flight.a, flight.b, s);
+    if (flight.t === 1) flight = null;
+    dirty = true;
+  }
+  controls.update();
+  if (!dirty || !home.target) return;
+  dirty = false;
+  renderer.render(scene, camera);
+  placeLabels();
+}
+refresh();
+frame();
+</script>
+</body>
+</html>

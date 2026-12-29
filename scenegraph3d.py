@@ -6,6 +6,7 @@ import pickle
 import re
 import shutil
 import trimesh
+from scipy.spatial import cKDTree
 import json
 import cv2
 import numpy as np
@@ -27,6 +28,7 @@ from mesh_depth import render_depth
 from multi_view_instances import cluster_masks
 from utils.scenegraph3d_objects import Objects
 from utils.setup_logger import setup_logger
+from plot.explorer import write_explorer
 from plot.plot_labeled_pointcloud import plot_labeled_pointcloud
 from relationship_prediction.predict_graph import predict_relations
 from relationship_prediction.relation_net import generate_edge_relationships, load_model
@@ -194,8 +196,38 @@ class SceneGraph3D:
 
         # plot everything
         self.save_segmented_pointcloud()
+        if self.MULTI_VIEW_INSTANCES:
+            self.save_explorer(frames)
 
         return self.objects, self.edge_relationships
+
+    # the room with its scene graph as one web page
+    def save_explorer(self, frames):
+        with open(os.path.join(self.result_output_scan_path, 'relations.json'), 'w') as f:
+            json.dump([{"source": i, "target": j, "relations": scores} for (i, j), scores in self.relation_scores.items()], f, indent=1)
+        simplified = json.load(open("label_mapping/coco_name_to_name_simplified.json", 'r'))
+        names = [obj.name.split(" #")[0] for obj in self.objects]
+        path = os.path.join(self.plot_output_scan_path, 'explorer.html')
+        write_explorer(path, self.mesh_vertices, self.mesh_faces, self.vertex_colors(frames),
+                       [(simplified.get(name, name), obj.index_set) for name, obj in zip(names, self.objects)], self.relation_scores)
+        self.logger.info(f"saved {path}")
+
+    # mean color of every mesh vertex over the images that see it, vertices that no image sees take the color of the nearest one
+    def vertex_colors(self, frames):
+        total, count = np.zeros((len(self.mesh_vertices), 3)), np.zeros(len(self.mesh_vertices))
+        for frame in frames:
+            image = cv2.imread(os.path.join(self.input_scan_path, frame + '.jpg'))
+            image = cv2.resize(image, None, fx=960 / max(image.shape), fy=960 / max(image.shape), interpolation=cv2.INTER_AREA)
+            projections, in_image = self.project_mesh_vertices(frame, image.shape[:2])
+            seen = np.abs(self.mesh_depth_at(frame, image.shape[:2], projections) - projections[:, 2]) < 0.03
+            x, y = projections[seen, :2].astype(int).T
+            vertices = np.flatnonzero(in_image)[seen]
+            total[vertices] += image[y, x, ::-1]
+            count[vertices] += 1
+        colors = total / np.maximum(count, 1)[:, None]
+        if 0 < np.count_nonzero(count) < len(count):
+            colors[count == 0] = colors[count > 0][cKDTree(self.mesh_vertices[count > 0]).query(self.mesh_vertices[count == 0])[1]]
+        return colors.round().astype(np.uint8)
 
     # objects from connected vertices of one class, split by the frame that shows most instances of the class
     def create_single_view_objects(self, frames, observations):
