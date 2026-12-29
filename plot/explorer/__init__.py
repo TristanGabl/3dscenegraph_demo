@@ -1,6 +1,7 @@
 """One HTML file to explore a scene graph inside its room. It works offline."""
 import base64
 import json
+import re
 from pathlib import Path
 
 import numpy as np
@@ -8,6 +9,18 @@ from scipy.spatial import cKDTree
 
 HERE = Path(__file__).parent
 STRUCTURE = ("wall", "floor", "ceiling")
+
+
+def library():
+    """three.js and its controls as one plain script. Phone viewers block modules from data: addresses."""
+    three, exports = (HERE / "three.module.min.js").read_text().rsplit("export{", 1)
+    names = [entry.split(" as ") for entry in exports[:exports.index("}")].split(",")]
+    controls = (HERE / "OrbitControls.js").read_text().replace("export { OrbitControls };", "return OrbitControls;")
+    controls = re.sub(r"import (\{.*?\}) from 'three';", r"const \1 = THREE;", controls, count=1, flags=re.S)
+    script = (f'const THREE = (() => {{ "use strict"; {three}\nreturn {{{",".join(f"{n[-1]}:{n[0]}" for n in names)}}}; }})();\n'
+              f'const OrbitControls = (() => {{ "use strict"; {controls}\n}})();')
+    assert "</script" not in script and "<!--" not in script
+    return script
 
 
 def write_explorer(path, vertices, faces, colors, objects, relations):
@@ -42,6 +55,5 @@ def write_explorer(path, vertices, faces, colors, objects, relations):
     data = {"low": low.tolist(), "step": float(step), "vertices": encode(np.round((vertices - low) / step).astype("<u2")), "faces": encode(np.asarray(faces).astype("<u4")),
             "colors": encode(colors.astype(np.uint8)), "owner": encode(owner.astype("<u2")), "objects": nodes, "edges": edges}
     page = (HERE / "explorer.html").read_text()
-    for key, file in (("__THREE__", "three.module.min.js"), ("__CONTROLS__", "OrbitControls.js")):
-        page = page.replace(key, base64.b64encode((HERE / file).read_bytes()).decode())
-    Path(path).write_text(page.replace("__DATA__", json.dumps(data).replace("<", "\\u003c")))
+    page = page.replace("__DATA__", json.dumps(data).replace("<", "\\u003c"))
+    Path(path).write_text(page.replace("__LIBRARY__", library()))

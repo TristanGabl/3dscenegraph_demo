@@ -20,8 +20,8 @@ html, body { margin:0; height:100%; background:var(--bg); color:var(--text); fon
 .relation { position:absolute; left:0; top:0; white-space:nowrap; font-size:12px; font-weight:600; padding:0 6px; border-radius:9px; color:#14161a }
 aside { position:absolute; right:0; top:0; bottom:0; width:300px; background:var(--panel); border-left:1px solid var(--line); display:flex; flex-direction:column }
 .controls { padding:12px; border-bottom:1px solid var(--line); display:grid; gap:10px }
-.controls label { display:flex; align-items:center; gap:10px; color:var(--soft) }
-input[type=range] { flex:1; accent-color:var(--text) }
+.controls label { display:flex; align-items:center; gap:10px; color:var(--soft); white-space:nowrap }
+input[type=range] { flex:1; min-width:0; accent-color:var(--text) }
 input[type=search] { width:100%; padding:7px 9px; border-radius:6px; border:1px solid var(--line); background:var(--bg); color:var(--text); font:inherit }
 .chips { display:flex; flex-wrap:wrap; gap:6px }
 .chips button { font:inherit; font-size:12px; padding:2px 8px; border-radius:10px; border:1px solid var(--c, var(--line)); background:none; color:var(--soft); cursor:pointer }
@@ -34,7 +34,21 @@ input[type=search] { width:100%; padding:7px 9px; border-radius:6px; border:1px 
 #list .r { justify-content:flex-start; flex-wrap:wrap }
 #list .r b { color:var(--c); font-weight:600 }
 #back { color:var(--soft)!important }
-@media (max-width:700px) { #view { inset:0 0 45% 0 } aside { width:auto; left:0; top:55%; border-left:0; border-top:1px solid var(--line) } }
+@media (max-width:700px) {
+  body { position:fixed; inset:0; height:auto }
+  #view { inset:0 0 40% 0 }
+  aside { width:auto; left:0; top:60%; border-left:0; border-top:1px solid var(--line) }
+  .controls { grid-template-columns:auto minmax(0,1fr); padding:8px 12px; gap:8px 12px }
+  .controls > input, #relations { grid-column:1 / -1 }
+  #relations { flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none }
+  #relations button { flex:none }
+}
+@media (pointer:coarse) {
+  .node { pointer-events:none } /* a finger that starts on a name still turns the room */
+  input[type=search] { font-size:16px } /* iOS zooms in on smaller text */
+  .chips button { padding:6px 12px; border-radius:16px; font-size:13px }
+  #list button { padding:11px 8px }
+}
 </style>
 </head>
 <body>
@@ -48,12 +62,9 @@ input[type=search] { width:100%; padding:7px 9px; border-radius:6px; border:1px 
   </div>
   <div id="list"></div>
 </aside>
-<script type="importmap">{"imports":{"three":"data:text/javascript;base64,__THREE__","controls":"data:text/javascript;base64,__CONTROLS__"}}</script>
+<script>__LIBRARY__</script>
 <script type="application/json" id="data">__DATA__</script>
 <script type="module">
-import * as THREE from "three";
-import { OrbitControls } from "controls";
-
 THREE.ColorManagement.enabled = false; // colors are shown as they are
 const $ = id => document.getElementById(id);
 const data = JSON.parse($("data").textContent);
@@ -183,7 +194,7 @@ for (const o of objects) {
   o.element.firstChild.style.background = `#${o.color.getHexString()}`;
   o.element.lastChild.textContent = o.label;
   o.element.onclick = () => select(o.id);
-  o.element.onpointerenter = () => hover(o.id);
+  o.element.onpointerenter = e => hoverMouse(e, o.id);
   o.element.onpointerleave = () => hover(null);
   $("labels").append(o.element);
 }
@@ -256,7 +267,7 @@ function drawList() {
         part("b", r).style.setProperty("--c", COLOR[group(r)]);
         part("span", objects[e.target].label);
         if (e.scores?.[r] !== undefined) part("small", `${Math.round(e.scores[r] * 100)} %`);
-        b.onpointerenter = () => hover(other.id);
+        b.onpointerenter = e => hoverMouse(e, other.id);
         b.onpointerleave = () => hover(null);
       }
     }
@@ -267,7 +278,7 @@ function drawList() {
   for (const o of found) {
     const count = edges.filter(e => touches(e, o.id) && visible(e).length).length;
     const b = button(list, o.label, () => { $("search").value = ""; select(o.id); }, count || "");
-    b.onpointerenter = () => hover(o.id);
+    b.onpointerenter = e => hoverMouse(e, o.id);
     b.onpointerleave = () => hover(null);
   }
   if (!found.length) { const s = document.createElement("small"); s.textContent = "Nothing found"; s.style.padding = "8px"; list.append(s); }
@@ -289,6 +300,7 @@ for (const r of Object.keys(counts).sort((a, b) => group(a).localeCompare(group(
 let dirty = true, flight = null;
 function refresh() { paint(); drawGraph(); drawList(); dirty = true; }
 function hover(i) { if (state.hovered !== i) { state.hovered = i; paint(); dirty = true; } }
+function hoverMouse(e, i) { if (e.pointerType !== "touch") hover(i); }
 function select(i) {
   state.selected = i;
   state.hovered = null;
@@ -313,10 +325,22 @@ function pick(event) {
   const hit = ray.intersectObject(room)[0];
   return hit && owner[hit.face.a] < objects.length ? owner[hit.face.a] : null;
 }
+// names do not take touches themselves, so a tap looks for them first
+function pickLabel(event) {
+  let best = null, least = 18;
+  for (const o of objects) {
+    if (o.element.style.display === "none" || o.element.classList.contains("dim")) continue;
+    const quiet = o.element.classList.contains("quiet"), r = (quiet ? o.element.firstChild : o.element).getBoundingClientRect();
+    const away = Math.hypot(Math.max(r.left - event.clientX, 0, event.clientX - r.right), Math.max(r.top - event.clientY, 0, event.clientY - r.bottom));
+    if (away < least) { best = o.id; least = away; }
+  }
+  return best;
+}
 let down = null, last = 0;
-renderer.domElement.addEventListener("pointerdown", e => { down = [e.clientX, e.clientY]; flight = null; });
+renderer.domElement.addEventListener("pointerdown", e => { down = e.isPrimary ? [e.clientX, e.clientY] : null; flight = null; });
+renderer.domElement.addEventListener("pointercancel", () => down = null);
 renderer.domElement.addEventListener("pointerup", e => {
-  if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 5) { const i = pick(e); if (i !== null || state.selected !== null) select(i); }
+  if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < (e.pointerType === "touch" ? 12 : 5)) { const i = (e.pointerType === "touch" ? pickLabel(e) : null) ?? pick(e); if (i !== null || state.selected !== null) select(i); }
   down = null;
 });
 renderer.domElement.addEventListener("pointermove", e => {

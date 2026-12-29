@@ -19,6 +19,9 @@ with tempfile.TemporaryDirectory() as folder:
     path = Path(folder) / "explorer.html"
     write_explorer(path, vertices, np.array([[0, 1, 2]]), np.full(vertices.shape, 7, np.uint8), objects,
                    {(2, 0): {"standing on": .9}, (2, 1): {"close by": .7}, (0, 2): {}})
+    page = path.read_text()
+    assert "data:text/javascript" not in page and "importmap" not in page and "__LIBRARY__" not in page
+    print("ok no script from a data: address, phone viewers block them")
     data = json.loads(re.search(r'id="data">(.*?)</script>', path.read_text(), re.S)[1])
 read = lambda key, kind: np.frombuffer(base64.b64decode(data[key]), kind)
 assert np.allclose(read("vertices", "<u2").reshape(-1, 3) * data["step"] + data["low"], vertices, atol=1e-3)
